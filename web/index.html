@@ -37,6 +37,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .go{background:var(--hot);border-color:var(--hot);color:#1b1407;font-weight:600}.del{color:var(--bad)}
 #found{display:flex;flex-direction:column;gap:2px;max-height:38vh;overflow:auto}
 #found button{border-color:transparent;text-align:left;padding:5px 8px}#found button[aria-pressed=true]{border-color:var(--hot)}
+#rolls{display:flex;flex-direction:column;gap:6px}#rolls button{text-align:left}#rolls button[aria-pressed=true]{border-color:var(--hot)}#rolls small{display:block;color:var(--dim)}
 #found small{display:block;color:var(--dim)}
 #msg{min-height:1.5em}#msg.bad{color:var(--bad)}#msg.good{color:var(--sub)}
 .empty{color:var(--dim);max-width:32em}
@@ -50,7 +51,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 <aside id="side"></aside>
 <script>
 const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
-let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,last='',busy=false,fits={}
+let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,roll=null,last='',busy=false,fits={}
 const level=i=>i?.[3]!=='科技模块'?'':i[2].startsWith('显著')?'，B 级':i[2].startsWith('强大')?'，A 级':i[2].startsWith('至强')?'，S 级':i[2].startsWith('被封禁')?'，违禁':i[2].endsWith('升级')?'，C 级':''
 const name=id=>(byId.get(id.split('#')[0])||[])[1]||id
 const same=(a,b)=>a&&b&&a.choice===b.choice&&a.sub===b.sub&&a.x===b.x&&a.y===b.y
@@ -111,13 +112,24 @@ function drawSide(){
   if(s.tech){const on=boosted(sel)
     out.push(el('button',{textContent:on?'取消这一格的增压':'把这一格设为增压',onclick(){send('boost',{on:on?0:1})}}))}
   const q=el('input',{type:'search',placeholder:s.tech?'输入名称可筛选下面的科技':'中文名、英文名或编号'}),found=el('div',{id:'found'}),
-    amt=el('input',{type:'number',min:1,value:9999}),go=el('button',{className:'go',textContent:cur?'替换':s.tech?'装上':'放入',disabled:true,onclick(){send('set',{id:pick,amount:amt.value})}})
+    amt=el('input',{type:'number',min:1,value:9999}),go=el('button',{className:'go',textContent:cur?'替换':s.tech?'装上':'放入',disabled:true,onclick(){send('set',{id:pick,amount:amt.value,...roll&&{roll:roll.roll}})}}),rolls=el('div',{id:'rolls'})
   const can=tag(sel);if(!fits[can])loadFits(sel,can).then(()=>{if(q.isConnected&&(q.value||s.tech)&&!pick)list()})
-  const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=null;go.disabled=true
+  const plain=t=>t.replace(/<[^>]*>/g,''),say=t=>rolls.replaceChildren(el('p',{textContent:t}))
+  const choose=async(id,m)=>{pick=id;roll=null;rolls.replaceChildren();go.disabled=busy||m;if(!m)return
+    say('正在计算这个模块的属性');let r
+    try{r=await(await fetch(`/api/rolls?${new URLSearchParams({...sel,id})}`)).json()}catch{r={ok:false,error:'连不上游戏'}}
+    if(pick!==id||!rolls.isConnected)return
+    if(!r.ok)return say(r.error)
+    if(!r.options.length){go.disabled=busy;return say('这种模块不能指定属性，装上时由游戏随机生成。')}
+    const bs=r.options.map(o=>{const[a,...rest]=o.stats.map(s=>s.map(plain))
+      const b=el('button',{onclick(){roll=o;go.disabled=busy;for(const c of bs)c.setAttribute('aria-pressed',c===b)}},`${a[0]} ${a[1]}（最高）`,
+        el('small',{textContent:rest.length?'同时有：'+rest.map(s=>s[0]+' '+s[1]+(s[1]===s[2]?'（最高）':`（最高可到 ${s[2]}）`)).join('、'):'只有这一种属性'}));b.setAttribute('aria-pressed',false);return b})
+    rolls.replaceChildren(el('p',{textContent:bs.length>1?'选择让哪种属性最高':'这个模块的属性'}),...bs);if(bs.length===1)bs[0].click();rolls.scrollIntoView({block:'nearest'})}
+  const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=roll=null;rolls.replaceChildren();go.disabled=true
     if((v||s.tech)&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
     const all=v||s.tech?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&!(s.tech&&/_DMG\d+$/.test(i[0]))&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
     const hit=all.filter(i=>i[5]==='1'||i[5]==='M').sort((a,b)=>(a[5]==='M')-(b[5]==='M')||(b[1]===q.value.trim())-(a[1]===q.value.trim())||(v?a[1].length-b[1].length:0)).slice(0,s.tech?200:60)
-    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1]+level(i),el('small',{textContent:`${i[5]==='M'?fits.best?'升级模块，自动取最高属性':'升级模块，属性随机':s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
+    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){for(const c of found.children)c.setAttribute('aria-pressed',c===b);choose(i[0],i[5]==='M'&&fits.rolls)}},i[1]+level(i),el('small',{textContent:`${i[5]==='M'?fits.rolls?'升级模块，可选哪种属性最高':'升级模块，属性随机':s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
     const other=v?all.filter(i=>i[5]!=='1'&&i[5]!=='M'):[],mod=s.tech?other.filter(i=>i[3]==='科技模块'):[],item=other.filter(i=>i[5]==='P'&&!mod.includes(i)),tech=other.filter(i=>i[5]==='T')
     const tell=(a,t)=>a.length&&found.append(el('p',{textContent:`“${a[0][1]}”${a.length>1?`等 ${a.length} 件`:''}${t}`}))
     if(s.tech&&v&&!hit.length)found.append(el('p',{textContent:'没有能装在这里的同名科技。清空搜索可查看全部。'}))
@@ -125,12 +137,12 @@ function drawSide(){
     if(!hit.length)tell(mod,'是升级模块，但不能装在这个科技栏。')
     if(!hit.length){if(!s.tech)tell(item,'是物品，要放进主栏位或货舱。');tell(tech,s.tech?'是科技，但不能装在这个科技栏。':'是科技，要装进对应的科技栏。')}}
   q.oninput=list;if(s.tech)list()
-  out.push(el('label',{},s.tech?cur?'换成别的科技':'装上科技，下面是能装在这里的':cur?'换成别的物品':'放入物品',q),found)
+  out.push(el('label',{},s.tech?cur?'换成别的科技':'装上科技，下面是能装在这里的':cur?'换成别的物品':'放入物品',q),found,rolls)
   if(!s.tech)out.push(el('label',{},'数量，超出上限时自动按上限放入',amt))
   out.push(go,msg);side.replaceChildren(...out)
 }
 async function loadFits(s,key){
-  try{const r=await(await fetch(`/api/fits?choice=${s.choice}&sub=${s.sub}`)).json();if(r.ok&&r.fits.length===items.length){fits[key]=r.fits;fits.best=r.best}}catch{}
+  try{const r=await(await fetch(`/api/fits?choice=${s.choice}&sub=${s.sub}`)).json();if(r.ok&&r.fits.length===items.length){fits[key]=r.fits;fits.rolls=r.rolls}}catch{}
 }
 async function tune(op,s,args){
   if(busy)return;busy=true
@@ -142,10 +154,10 @@ async function tune(op,s,args){
 }
 async function send(op,args){
   if(busy)return;busy=true
-  const cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
+  const top=roll?.stats[0].slice(0,2).join(' ').replace(/<[^>]*>/g,''),cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
   let r;try{r=await(await fetch(`/api/${op}?${p}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;await poll(true);drawSide()
-  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?r.stats?`已装上属性最高的一个：${r.stats} 条属性，最低的一条也达到上限的 ${r.low}%`:'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
+  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?args.roll?`已装上，${top} 最高`:'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
 }
 async function poll(force){
   if(busy&&!force)return

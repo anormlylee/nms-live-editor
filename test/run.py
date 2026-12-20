@@ -150,9 +150,19 @@ try:
     rs = [post("set", 3, 1, x, y, id="U_LASER1") for x, y in spots]; got = [item(3, 1, x, y) for x, y in spots]
     ok("直接装升级模块，两个属性不同", all(r["ok"] for r in rs) and all(g["id"].startswith("UP_LASER1#") and g["type"] == 1 and g["installed"] and not g["damage"] for g in got) and got[0]["id"] != got[1]["id"], (rs, got))
     ok("模块装不进别的科技栏", not post("set", 5, 1, 9, 0, id="U_LASER1")["ok"])
-    ok("自动取最高属性", all(r["stats"] == 3 and r["low"] >= 90 for r in rs), rs)
-    r = post("set", 3, 1, *spots[0], id="U_LASER1", seen=got[0]["id"]); ok("重装同一个模块仍是最高的那个", r["ok"] and item(3, 1, *spots[0])["id"] == got[0]["id"], r)
-    r = post("set", 3, 1, *spots[0], id="U_ODD1", seen=got[0]["id"]); ok("算法对不上时改为随机，不谎称最高", r["ok"] and "stats" not in r and "与游戏不一致" in log(), r)
+    # 选哪种属性最高：同一道算法在这里独立再算一遍，核对挑出来的确实是最高
+    def rolls(x, y, id="U_LASER1", choice=3, sub=1): return json.loads(http(f"/api/rolls?choice={choice}&sub={sub}&x={x}&y={y}&id={id}")[1])
+    o = rolls(*spots[0])["options"]
+    ok("每种属性一个选项，选中的排最前且达到最高", [i["stats"][0][0] for i in o] == ["伤害", "散热", "范围"] and all(i["stats"][0][1] == i["stats"][0][2] for i in o), o)
+    ok("其余属性也尽量齐全", all(len(i["stats"]) == 3 for i in o), o)
+    ok("三种属性的最高值正确", [i["stats"][0][1] for i in o] == ["+30", "+10%", "-10%"], o)
+    r = post("set", 3, 1, *spots[0], id="U_LASER1", seen=got[0]["id"], roll=o[0]["roll"]); ok("按选项装上指定的模块", r["ok"] and item(3, 1, *spots[0])["id"] == o[0]["roll"], r)
+    o2 = rolls(*spots[1])["options"]; ok("同一栏已有相同的就换下一个，选中的属性仍是最高", o2[0]["roll"] != o[0]["roll"] and o2[0]["stats"][0][1] == "+30", o2)
+    ok("原位重选仍给同一个", rolls(*spots[0])["options"][0]["roll"] == o[0]["roll"])
+    for name, r in {"拒绝没列出的编号": post("set", 3, 1, *spots[1], id="U_LASER1", roll="UP_LASER1#00000"), "拒绝重复的模块": post("set", 3, 1, *spots[1], id="U_LASER1", roll=o[0]["roll"]),
+        "拒绝给普通科技指定属性": post("set", 3, 1, *spots[1], id="BOLT", roll=o[0]["roll"]), "拒绝查询装不了的模块": rolls(9, 0, choice=5)}.items(): ok(name, not r["ok"] and r["error"], r)
+    r = rolls(*spots[0], id="U_ODD1"); ok("算法对不上时不提供选择", r == {"ok": True, "options": []} and "与游戏不一致" in log(), r)
+    ok("不提供选择时仍可随机安装", post("set", 3, 1, *spots[0], id="U_ODD1")["ok"] and item(3, 1, *spots[0])["id"].startswith("UP_ODD1#"))
     for x, y in spots: post("remove", 3, 1, x, y)
     # 充能与修复
     ok("区分要不要充能", item(1, -1, 0, 0)["charge"] and not item(1, -1, 2, 0)["charge"] and item(1, -1, 2, 0)["max"] == 100 and not item(0, -1, 0, 0)["charge"])

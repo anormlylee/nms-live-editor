@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+struct cGcNGuiLayer; struct cGcTechnology; struct cGcInventoryIndex; struct cGcInventoryStore; enum eItemPopupLayer { PL = 9 };
 #define X __attribute__((visibility("default"), noinline, used))
 extern "C" void SteamAPI_RunCallbacks();
 enum eInventoryChoice { IC = 99 };
@@ -19,7 +20,7 @@ template <int N, class T> struct cTkFixedString { T s[N]; };
 struct cGcInventoryHandle { void *store; int choice, sub; };
 struct cGcInventoryIndex { int x, y; };
 struct cGcInventoryElement { char id[16]; int x, y, amount; float damage; int max, type; char a, inst, pad[6]; };
-struct cGcTechnology { const char *id; int charge, choice; char gap[0x158 - 16]; void *stats; int count; char gap1[0x194 - 0x164]; int category; char gap2[0x2C6 - 0x198]; bool chargeable; };
+struct cGcTechnology { const char *id; int charge, choice; char gap[0x158 - 16]; void *stats; int count; char gap1[0x194 - 0x164]; int category; char gap2[0x2C6 - 0x198]; bool chargeable; char gap3[9]; };
 struct cTkSeed { unsigned long long v; bool ok; };
 struct Special { int x, y, t; };
 struct Vec { uint32_t cap, size; void *p; };
@@ -100,9 +101,14 @@ static Level kLevels[] = {{11, 30, 10, 2, false}, {12, 1.1f, 1.5f, 0, true}, {13
 struct Template { char a[0x50]; Level *levels; int n; int pad; char base[16]; int b, most, least, grade, curve; char c[0x200]; bool product; };
 static_assert(offsetof(Template, curve) == 0x80 && offsetof(Template, product) == 0x284, "");
 static Template kTemplate = {{}, kLevels, 3, 0, "LASER", 0, 2, 1, 3, 1, {}, false};
+struct StatName { int id; const char *name; };
+extern __attribute__((visibility("default"))) StatName kpacStatsTypeNameList[209]; StatName kpacStatsTypeNameList[209] = {{11, "S_DAMAGE"}, {12, "S_HEAT"}, {13, "S_RANGE"}};
+__attribute__((visibility("default"), used)) char gLang[8] __asm__("__ZZN18cTkLanguageManager11GetInstanceEvE16gLanguageManager");
+struct cTkLanguageManagerBase { X const char *Translate(char const *, char const *) const; };
+const char *cTkLanguageManagerBase::Translate(char const *s, char const *) const { return reinterpret_cast<const char *>(this) != gLang ? "翻译对象不对" : !strcmp(s, "S_DAMAGE") ? "伤害" : !strcmp(s, "S_HEAT") ? "散热" : "范围"; }
 struct cTkCurveFunction { X static float Calculate(float, eCurve); };
 float cTkCurveFunction::Calculate(float x, eCurve c) { return c == 1 ? x * x : c == 2 ? 1 - (1 - x) * (1 - x) : x; }
-X char gGcPlayerGlobals[0x2000];
+__attribute__((visibility("default"), used)) char gGcPlayerGlobals[0x2000];
 const void *cGcRealityManager::LookupProceduralTechDataByID(TkID<128> const &i) const { return strncmp(i.s, "UP_", 3) ? nullptr : &kTemplate; }
 static cGcTechnology *generate(const char *id) {
     struct Bonus { float v; int level, stat; };
@@ -133,7 +139,7 @@ cGcInventoryStore *cGcPlayerMultitoolOwnership::GetInventory(int i) const { retu
 void cGcPlayerMultitoolOwnership::GetName(int i, cTkFixedString<127, char> &o) const { snprintf(o.s, 127, "工具%d", i); }
 namespace TkStd { template <int> struct DefaultConfig; struct null_stack_buffer; template <class A, int, class B> struct tk_vector;
 template <class A, class B, class C> struct TkVectorExtention { uint32_t cap, size; int *p; }; }
-struct cGcFrontendPageFunctions { X static void GetFreighterStorageInventories(TkStd::TkVectorExtention<eInventoryChoice, TkStd::DefaultConfig<-1>, TkStd::tk_vector<eInventoryChoice, -1, TkStd::null_stack_buffer>> &); };
+struct cGcFrontendPageFunctions { X static void DoTechStatSection(cGcTechnology const *, cGcNGuiLayer *, eItemPopupLayer, cGcInventoryIndex, cGcInventoryStore const *); X static void GetFreighterStorageInventories(TkStd::TkVectorExtention<eInventoryChoice, TkStd::DefaultConfig<-1>, TkStd::tk_vector<eInventoryChoice, -1, TkStd::null_stack_buffer>> &); };
 void cGcFrontendPageFunctions::GetFreighterStorageInventories(TkStd::TkVectorExtention<eInventoryChoice, TkStd::DefaultConfig<-1>, TkStd::tk_vector<eInventoryChoice, -1, TkStd::null_stack_buffer>> &v) {
     if (!v.p) { v.p = static_cast<int *>(malloc(64)); v.cap = 16; }
     v.p[v.size++] = 12; v.p[v.size++] = 15; }   // 建了 0 号和 3 号贮藏箱
@@ -146,9 +152,13 @@ struct cGcPlayerShipOwnership { X bool HasValidShip(int) const; X eShipClass Get
 bool cGcPlayerShipOwnership::HasValidShip(int i) const { return i < 2; }
 eShipClass cGcPlayerShipOwnership::GetPlayerShipClass(int) const { return static_cast<eShipClass>(2); }
 void cGcPlayerShipOwnership::GetPlayerShipName(cTkFixedString<127, char> &o, int i) const { strcpy(o.s, i ? "晨\"星" : "远行者"); }
-struct cGcPlayerState { X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
+enum eStatsType { ST = 999 };
+void cGcFrontendPageFunctions::DoTechStatSection(cGcTechnology const *, cGcNGuiLayer *, eItemPopupLayer, cGcInventoryIndex, cGcInventoryStore const *) {}
+struct cGcPlayerState { X bool IsReadableStat(eStatsType, float) const; X void GetStatBonusText(float, eStatsType, eStatsType, bool, bool, cTkFixedString<512, char> &) const; X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
 cGcPlayerShipOwnership *cGcPlayerState::GetPlayerShipOwnership() { return reinterpret_cast<cGcPlayerShipOwnership *>(gs); }
 void cGcPlayerState::Update(float) {}
+bool cGcPlayerState::IsReadableStat(eStatsType, float) const { return true; }
+void cGcPlayerState::GetStatBonusText(float v, eStatsType t, eStatsType, bool, bool, cTkFixedString<512, char> &o) const { snprintf(o.s, 512, t == 11 ? "+%.0f" : "%+.0f%%", t == 11 ? v : (v - 1) * 100); }
 bool cGcPlayerState::RepairTechnology(eInventoryChoice c, cGcInventoryIndex const &i, bool free, bool, bool kit) {   // 只认当前装备，与真实游戏一致
     if (this != reinterpret_cast<cGcPlayerState *>(gs + 0xAAD0) || !free || kit) return false;
     auto *s = pick(c, -1); auto *e = find(s, i.x, i.y); if (!e) return false;

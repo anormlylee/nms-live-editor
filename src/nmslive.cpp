@@ -114,6 +114,11 @@ static struct {
     const void *(*moduleData)(void *, const char *);  // 升级模块的属性范围
     float (*curve)(float, int);
     const char *playerGlobals;
+    struct { int stat; const char *name; } *statNames;   // 属性名称表，共 kStats 条
+    void *language;
+    const char *(*translate)(const void *, const char *, const char *);
+    bool (*statShown)(const void *, int, float);         // 游戏界面是否显示这条属性
+    void (*statText)(const void *, float, int, int, bool, bool, char *);   // 生成“+25%”这类文字
     int (*moduleCategory)(void *, const char *);     // 升级模块装上后属于哪一类科技；装不了的物品返回 18
     const void *(*moduleTech)(void *, const char *, uint64_t, bool, bool);   // 按随机种子把升级模块变成属性随机的科技，与游戏里安装时相同
     void (*giveBonus)(void *, const int32_t *);      // 给空格子加增压标记
@@ -142,6 +147,7 @@ static struct {
     const char *(*vehicleName)(void *, int);
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
+static const int kStats = 209, kStatBase = 0x18C, kStatFlag = 0x2CF;   // 后两个是科技资料里显示属性时用到的位置
 static const int kAnyShipClass = 12, kChargeable = 0x2C6, kCategory = 0x194, kNoCategory = 18;   // 中间两个是科技资料里“需要充能”和“类别”的位置
 static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8, gToolOffset = 0x2AFCF0, gVehicleOffset = 0xDF160;
 static std::string gProblem;   // 非空表示与当前游戏版本不兼容，停用读写
@@ -172,7 +178,7 @@ static void resolve() {
         out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
         return p;
     };
-    void *gsUpdate, *psUpdate, *isFull, *add, *subIndex;
+    void *gsUpdate, *psUpdate, *isFull, *add, *subIndex, *statPage;
     get(G.app, "gApplication");
     get(G.gameState, "_ZN14cGcApplication12GetGameStateEv");
     get(G.reality, "_ZN14cGcApplication17GetRealityManagerEv");
@@ -184,6 +190,12 @@ static void resolve() {
     get(G.moduleData, "_ZNK17cGcRealityManager28LookupProceduralTechDataByIDERK4TkIDILm128EE");
     get(G.curve, "_ZN16cTkCurveFunction9CalculateEf6eCurve");
     get(G.playerGlobals, "gGcPlayerGlobals");
+    get(G.statNames, "kpacStatsTypeNameList");
+    get(G.language, "_ZZN18cTkLanguageManager11GetInstanceEvE16gLanguageManager");
+    get(G.translate, "_ZNK22cTkLanguageManagerBase9TranslateEPKcS1_");
+    get(G.statShown, "_ZNK14cGcPlayerState14IsReadableStatE10eStatsTypef");
+    get(G.statText, "_ZNK14cGcPlayerState16GetStatBonusTextEf10eStatsTypeS0_bbR14cTkFixedStringILi512EcE");
+    get(statPage, "_ZN24cGcFrontendPageFunctions17DoTechStatSectionEPK13cGcTechnologyP12cGcNGuiLayer15eItemPopupLayer17cGcInventoryIndexPK17cGcInventoryStore");
     get(G.moduleCategory, "_ZN17cGcRealityManager35LookupDeployTechCategoryFromProductERK4TkIDILm128EE");
     get(G.moduleTech, "_ZN17cGcRealityManager33LookupDeployTechnologyFromProductERK4TkIDILm128EE7cTkSeedb");
     get(G.canStoreTech, "_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass");
@@ -254,6 +266,10 @@ static void resolve() {
         !contains(reinterpret_cast<void *>(G.canStoreTech), 0x20 / 4, 0xB9800000 | kCategory / 4 << 10 | 1 << 5 | 21) ||
         !contains(reinterpret_cast<void *>(G.repairTech), 0x544 / 4, 0xB9000000 | 0x1C / 4 << 10 | 31))
         gProblem = "科技的数据结构已变化";
+
+    if (!contains(statPage, 0x6A0 / 4, 0x52800000 | kStats << 5 | 9) || !contains(statPage, 0x6A0 / 4, 0xB9400000 | kStatBase / 4 << 10 | 20 << 5 | 2) ||
+        !contains(statPage, 0x6A0 / 4, 0x39400000 | kStatFlag << 10 | 20 << 5 | 3))
+        gProblem = "属性显示的数据结构已变化";
 
     gToolOffset = pairOffset(subIndex, 0x64 / 4);
     void *pv = reinterpret_cast<void *>(G.pageValid);
@@ -521,15 +537,14 @@ static std::string listFits(const Args &a, const std::vector<std::string> &ids) 
         memcpy(id, i.data(), i.size() < 15 ? i.size() : 15);
         r += i.size() > 15 ? '0' : fits(rm, id, choice, cls);
     }
-    return "{\"ok\":true,\"best\":true,\"fits\":\"" + r + "\"}";
+    return "{\"ok\":true,\"rolls\":true,\"fits\":\"" + r + "\"}";
 }
 
 // ---------------------------------------------------------------- 升级模块的最高属性
-// 模块的属性完全由编号末尾的五位数决定。这里照游戏 GenerateProceduralTechnology 的算法把十万个数都算一遍，挑最好的；
+// 模块的属性完全由编号末尾的五位数决定。这里照游戏 GenerateProceduralTechnology 的算法把十万个数都算一遍，对每种属性各挑出它最高的那些；
 // 装之前再和游戏真正生成的数值逐条核对，对不上就不用。
 struct StatRoll { int stat; float value, good; };   // good：1 是这条属性的上限，0 是下限
 struct ModuleRoll { int n; StatRoll s[4]; };
-struct Best { int number, n; float sum, low; };
 template <class T> static T peek(const void *p, int at) { T v; memcpy(&v, static_cast<const char *>(p) + at, sizeof v); return v; }
 
 static ModuleRoll rollModule(void *rm, const char *d, int skip, uint32_t number) {
@@ -559,60 +574,169 @@ static ModuleRoll rollModule(void *rm, const char *d, int skip, uint32_t number)
         int c = peek<int>(l, 0xC);
         float v = G.curve(unit(), curves[c]), top = peek<float>(l, 4), bottom = peek<float>(l, 8);
         if (lucky) { float u = unit(); v = c < 5 ? fmaf(u, .15f, .85f) : fmaf(u, .14f, .01f); }
-        r.s[i] = {peek<int>(l, 0), fmaf(top - bottom, v, bottom), c > 3 ? 1 - v : v};   // 大于 3 的是“越小越好”的属性
+        r.s[i] = {peek<int>(l, 0), fmaf(top - bottom, v, bottom), top == bottom ? 1 : c > 3 ? 1 - v : v};   // 大于 3 的是“越小越好”的属性
     }
     return r;
 }
 
-static const std::vector<Best> &bestModules(void *rm, const std::string &kind, const char *d, int skip) {
-    static std::map<std::string, std::vector<Best>> known;
-    auto &v = known[kind];
-    if (!v.empty()) return v;
-    v.resize(100000);
-    for (int i = 0; i < 100000; i++) {
-        ModuleRoll r = rollModule(rm, d, skip, i);
-        v[i] = {i, r.n, 0, 1};
-        for (int k = 0; k < r.n; k++) v[i].sum += r.s[k].good, v[i].low = std::min(v[i].low, r.s[k].good);
+// 同一种升级模块（编号 # 前面相同）的资料
+struct Kind { std::string name; const char *d; const void *sample; int skip; };
+struct Pick { int stat; float value, good; std::string text; std::vector<int> numbers; };   // 某种属性最高的那些编号，从好到差
+
+static bool moduleKind(void *rm, const char *id, Kind &k) {
+    for (int i = 0; i < 4; i++) {   // 有的物品每次会变成不同种类的模块，这种没法挑
+        uint64_t seed = static_cast<uint64_t>(arc4random()) << 32 | arc4random();
+        const void *t = G.moduleTech(rm, id, seed, true, false);
+        if (!t) return false;
+        Element e = G.createTech(t, -1);
+        std::string n(e.id, strnlen(e.id, 16));
+        size_t cut = n.find('#');
+        if (cut == std::string::npos || n.size() - cut != 6 || (i && n.substr(0, cut) != k.name)) return false;
+        k.name = n.substr(0, cut);
+        k.sample = t;
     }
-    auto better = [](const Best &a, const Best &b) { return a.n != b.n ? a.n > b.n : a.sum != b.sum ? a.sum > b.sum : a.number < b.number; };
-    std::partial_sort(v.begin(), v.begin() + 100, v.end(), better);
-    v.resize(100);   // 同一栏里不装两个一模一样的，所以多留几个备用
-    v.shrink_to_fit();
+    alignas(8) char pre[16] = {0};
+    memcpy(pre, k.name.data(), k.name.size());
+    k.d = static_cast<const char *>(G.moduleData(rm, pre));
+    auto *base = k.d ? G.technology(rm, k.d + 0x60, false) : nullptr;
+    if (!base || peek<int>(k.d, 0x58) < 1 || peek<int>(k.d, 0x58) > 32 || !peek<void *>(k.d, 0x50)) return false;
+    k.skip = peek<int>(base, kCategory) == 6 || k.d[0x284] ? 0 : 2;
+    return true;
+}
+
+static std::string statText(const Kind &k, const ModuleRoll &r, int stat, float value) {
+    bool timed = false;   // 与游戏界面相同：带这两种属性的科技按秒显示
+    for (int i = 0; i < r.n; i++) timed |= r.s[i].stat == 0x45 || r.s[i].stat == 0x48;
+    timed &= stat >= 0x46 && stat <= 0x4A && stat != 0x47;
+    char out[512] = {0};
+    G.statText(G.gameState(G.app) + gPlayerOffset, value, stat, peek<int>(k.sample, kStatBase), k.sample && static_cast<const char *>(k.sample)[kStatFlag], timed, out);
+    return std::string(out, strnlen(out, sizeof out));
+}
+
+static std::string statName(int stat) {
+    for (int i = 0; i < kStats; i++)
+        if (G.statNames[i].stat == stat && G.statNames[i].name) {
+            const char *t = G.translate(G.language, G.statNames[i].name, nullptr);
+            return t && *t ? t : G.statNames[i].name;
+        }
+    return "属性 " + std::to_string(stat);
+}
+
+static const std::vector<Pick> &modulePicks(void *rm, const Kind &k) {
+    static std::map<std::string, std::vector<Pick>> known;
+    auto &v = known[k.name];
+    if (!v.empty()) return v;
+    auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < peek<int>(k.d, 0x58); i++) {   // 按资料里的顺序排
+        int stat = peek<int>(peek<const char *>(k.d, 0x50), i * 0x14);
+        if (std::none_of(v.begin(), v.end(), [&](const Pick &p) { return p.stat == stat; })) v.push_back({stat, 0, -1, "", {}});
+    }
+    auto each = [&](auto fn) {
+        for (int i = 0; i < 100000; i++) {
+            ModuleRoll r = rollModule(rm, k.d, k.skip, i);
+            for (int j = 0; j < r.n; j++)
+                for (auto &p : v)
+                    if (p.stat == r.s[j].stat) fn(i, r, r.s[j], p);
+        }
+    };
+    each([&](int, const ModuleRoll &r, const StatRoll &s, Pick &p) {
+        if (s.good > p.good) p.good = s.good, p.value = s.value, p.text = statText(k, r, s.stat, s.value);
+    });
+    struct Near { int number, n; float sum; };
+    std::map<int, std::vector<Near>> near;
+    each([&](int i, const ModuleRoll &r, const StatRoll &s, Pick &p) {
+        // 游戏里显示的数字同样是最高，就算并列，再比其余属性
+        if (s.good < p.good - .01f || (s.value != p.value && statText(k, r, s.stat, s.value) != p.text)) return;
+        float sum = 0;
+        for (int j = 0; j < r.n; j++) sum += r.s[j].good;
+        near[p.stat].push_back({i, r.n, sum});
+    });
+    for (auto &p : v) {
+        auto &c = near[p.stat];
+        size_t keep = std::min<size_t>(c.size(), 100);   // 同一栏里不装两个一模一样的，所以多留几个备用
+        std::partial_sort(c.begin(), c.begin() + keep, c.end(), [](const Near &a, const Near &b) { return a.n != b.n ? a.n > b.n : a.sum != b.sum ? a.sum > b.sum : a.number < b.number; });
+        for (size_t i = 0; i < keep; i++) p.numbers.push_back(c[i].number);
+    }
+    v.erase(std::remove_if(v.begin(), v.end(), [](const Pick &p) { return p.numbers.empty(); }), v.end());
+    say("模块 %s：%zu 种属性，挑选用时 %d 毫秒", k.name.c_str(), v.size(), static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
     return v;
 }
 
-// made 是游戏刚生成的科技编号，例如 UP_LASER4#12345。成功时返回同类里属性最高、这一栏还没有的那个
-static const void *bestModule(void *rm, const char *made, Store s, int x, int y, Best &got) {
-    std::string kind(made, strnlen(made, 16));
-    size_t cut = kind.find('#');
-    if (cut == std::string::npos) return nullptr;
-    kind.resize(cut);
+static std::string rollId(const Kind &k, int number) {
+    char n[8];
+    snprintf(n, sizeof n, "#%05d", number);
+    return k.name + n;
+}
+
+static bool hasTwin(Store s, const std::string &id, int x, int y) {
+    auto *e = static_cast<Element *>(s.items().ptr);
+    for (uint32_t i = 0; i < s.items().size; i++)
+        if (std::string(e[i].id, strnlen(e[i].id, 16)) == id && (e[i].x != x || e[i].y != y)) return true;
+    return false;
+}
+
+// 让游戏生成这个编号的科技，数值和算出来的逐条相同才返回
+static const void *checkedModule(void *rm, const Kind &k, int number) {
     alignas(8) char id[16] = {0};
-    memcpy(id, kind.data(), cut);
-    auto *d = static_cast<const char *>(G.moduleData(rm, id));
-    auto *base = d ? static_cast<const char *>(G.technology(rm, d + 0x60, false)) : nullptr;
-    if (!base || peek<int>(d, 0x58) < 1 || peek<int>(d, 0x58) > 32 || !peek<void *>(d, 0x50)) return nullptr;
-    int skip = peek<int>(base, kCategory) == 6 || d[0x284] ? 0 : 2;
-    auto start = std::chrono::steady_clock::now();
-    for (auto &b : bestModules(rm, kind, d, skip)) {
-        memset(id, 0, 16);
-        snprintf(id, 16, "%.9s#%05d", kind.c_str(), b.number);
-        bool twin = false;
-        auto *e = static_cast<Element *>(s.items().ptr);
-        for (uint32_t i = 0; i < s.items().size; i++) twin |= !memcmp(e[i].id, id, 16) && (e[i].x != x || e[i].y != y);
-        if (twin) continue;
-        const void *t = G.technology(rm, id, true);
-        ModuleRoll want = rollModule(rm, d, skip, b.number);
-        auto *real = t ? peek<const char *>(t, 0x158) : nullptr;
-        bool same = real && peek<int>(t, 0x160) == want.n;
-        for (int i = 0; same && i < want.n; i++)
-            same = peek<int>(real, i * 12 + 8) == want.s[i].stat && fabsf(peek<float>(real, i * 12) - want.s[i].value) <= 1e-4f * std::max(1.f, fabsf(want.s[i].value));
-        say("模块 %s：%d 条属性，平均 %.1f%%，最低 %.1f%%，%s，用时 %d 毫秒", id, b.n, b.sum / b.n * 100, b.low * 100, same ? "与游戏一致" : "与游戏不一致，改为随机",
-            static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
-        got = b;
-        return same ? t : nullptr;
-    }
+    std::string name = rollId(k, number);
+    if (name.size() > 16) return nullptr;
+    memcpy(id, name.data(), name.size());
+    const void *t = G.technology(rm, id, true);
+    ModuleRoll want = rollModule(rm, k.d, k.skip, number);
+    auto *real = t ? peek<const char *>(t, 0x158) : nullptr;
+    bool same = real && peek<int>(t, 0x160) == want.n;
+    for (int i = 0; same && i < want.n; i++)
+        same = peek<int>(real, i * 12 + 8) == want.s[i].stat && fabsf(peek<float>(real, i * 12) - want.s[i].value) <= 1e-4f * std::max(1.f, fabsf(want.s[i].value));
+    if (!same) say("模块 %s 算出的属性与游戏不一致，不提供属性选择", name.c_str());
+    return same ? t : nullptr;
+}
+
+static const void *moduleByRoll(void *rm, const Kind &k, const std::string &roll, Store s, int x, int y) {
+    if (hasTwin(s, roll, x, y)) return nullptr;
+    for (auto &p : modulePicks(rm, k))
+        for (int n : p.numbers)
+            if (rollId(k, n) == roll) return checkedModule(rm, k, n);
     return nullptr;
+}
+
+// 列出一种升级模块能提供的每种属性，以及让它最高时整个模块的全部属性
+static std::string listRolls(const Args &a) {
+    int choice, sub, x, y;
+    auto idIt = a.find("id");
+    if (!num(a, "choice", choice) || !num(a, "sub", sub) || !num(a, "x", x) || !num(a, "y", y)) return fail("栏位参数不对");
+    if (idIt == a.end() || idIt->second.empty() || idIt->second.size() > 15) return fail("物品编号不对");
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
+    Handle h;
+    Store s;
+    std::string why = locate(inv, choice, sub, h, s), out;
+    if (!why.empty()) return fail(why);
+    char id[16] = {0};
+    memcpy(id, idIt->second.data(), idIt->second.size());
+    void *rm = G.reality(G.app);
+    if (fits(rm, id, choice, choice >= 4 && choice <= 6 ? shipClassOf(choice, sub) : kAnyShipClass) != 'M') return fail("这里装不了这个升级模块");
+    Kind k;
+    if (!moduleKind(rm, id, k)) return "{\"ok\":true,\"options\":[]}";
+    auto &picks = modulePicks(rm, k);
+    for (auto &p : picks) {
+        if (!G.statShown(G.gameState(G.app) + gPlayerOffset, p.stat, p.value)) continue;
+        auto n = std::find_if(p.numbers.begin(), p.numbers.end(), [&](int i) { return !hasTwin(s, rollId(k, i), x, y); });
+        if (n == p.numbers.end()) continue;
+        if (!checkedModule(rm, k, *n)) return "{\"ok\":true,\"options\":[]}";
+        ModuleRoll r = rollModule(rm, k.d, k.skip, *n);
+        std::stable_partition(r.s, r.s + r.n, [&](const StatRoll &v) { return v.stat == p.stat; });   // 选中的属性放最前
+        std::string rows;
+        for (int i = 0; i < r.n; i++) {
+            if (!G.statShown(G.gameState(G.app) + gPlayerOffset, r.s[i].stat, r.s[i].value)) continue;
+            std::string text = statText(k, r, r.s[i].stat, r.s[i].value), top;
+            for (auto &q : picks) if (q.stat == r.s[i].stat) top = q.text;
+            rows += (rows.empty() ? "[" : ",[") + quote(statName(r.s[i].stat)) + "," + quote(text) + "," + quote(top) + "]";
+        }
+        out += (out.empty() ? "{\"roll\":" : ",{\"roll\":") + quote(rollId(k, *n)) + ",\"stats\":[" + rows + "]}";
+    }
+    return "{\"ok\":true,\"options\":[" + out + "]}";
 }
 
 // ---------------------------------------------------------------- 修改
@@ -660,7 +784,6 @@ static std::string edit(const Args &a, bool removing) {
     int amount = 0;
     bool hasAmount = num(a, "amount", amount);
     Element e{};
-    Best top{};
     if (cur && curId == idIt->second) {
         if (old.type == 1 && (old.max <= 0 || !chargeable(old))) return fail("这个科技不需要充能，没有数量可改");
         if (!hasAmount || amount < (old.type == 1 ? 0 : 1)) return fail("数量不对");
@@ -677,14 +800,17 @@ static std::string edit(const Args &a, bool removing) {
         if (ok == '0') return fail("当前游戏版本里没有这个物品编号");
         if (ok == 'P') return fail("这是物品，不是科技，请放到主栏位或货舱");
         if (ok == 'T') return fail(techOnly(choice) ? "这个科技不能装在这里" : "这是科技，请装到对应的科技栏");
+        auto roll = a.find("roll");
+        if (roll != a.end()) {   // 指定了哪一个：必须是刚才列给用户的那些之一
+            Kind k;
+            if (ok != 'M' || !moduleKind(rm, id, k) || !(t = moduleByRoll(rm, k, roll->second, s, x, y))) return fail("这个属性组合已不能用，请重新选择属性");
+            ok = '1'; type = 1;
+        }
         if (type == 1 || ok == 'M') {
             for (int n = 0; n < 20; n++) {
                 uint64_t seed = static_cast<uint64_t>(arc4random()) << 32 | arc4random();
                 if (ok == 'M' && !(t = G.moduleTech(rm, id, seed, true, false))) return fail("游戏没有生成这个升级模块");
                 e = G.createTech(t, -1);
-                if (ok == 'M' && !n)
-                    if (auto *b = bestModule(rm, e.id, s, x, y, top)) { e = G.createTech(b, -1); break; }
-                top.n = 0;
                 bool twin = false;   // 随机到同一栏里已有的那个就重来
                 for (uint32_t i = 0; i < s.items().size; i++) twin |= !memcmp(static_cast<Element *>(s.items().ptr)[i].id, e.id, 16);
                 if (ok != 'M' || !twin) break;
@@ -716,7 +842,6 @@ static std::string edit(const Args &a, bool removing) {
     }
     say("修改 栏位%d/%d (%d,%d) %s x%d -> %.16s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, now->id, now->amount);
     std::string r = "{\"ok\":true,\"amount\":" + std::to_string(now->amount);
-    if (top.n) r += ",\"stats\":" + std::to_string(top.n) + ",\"low\":" + std::to_string(static_cast<int>(top.low * 100 + .5f));
     return r + "}";
 }
 
@@ -923,14 +1048,14 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair";
-    bool state = path == "/api/state", fit = path == "/api/fits";
-    if (!(method == "GET" && (state || fit)) && !(method == "POST" && (set || del || boost || more || mend))) return reply(fd, 404, "text/plain", "没有这个地址");
-    if (!state && !fit && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls";
+    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 

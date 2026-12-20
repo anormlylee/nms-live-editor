@@ -3,7 +3,7 @@ import array, bisect, os, re, subprocess, sys, tempfile
 
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as t:
     make = words("_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi", 0xAC)
     hold = words("_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass", 0x20)
     fix = words("_ZN14cGcPlayerState16RepairTechnologyE16eInventoryChoiceRK17cGcInventoryIndexbbb", 0x544)
+    stat = words("_ZN24cGcFrontendPageFunctions17DoTechStatSectionEPK13cGcTechnologyP12cGcNGuiLayer15eItemPopupLayer17cGcInventoryIndexPK17cGcInventoryStore", 0x6A0)
     steam = words("_ZN19cTkUserServiceSteam6UpdateEf", 0x800)
     f.close()
     base = sym["_ZN12cGcGameState6UpdateEf"]
@@ -47,6 +48,7 @@ with tempfile.TemporaryDirectory() as t:
     lost += [k for k, v in {"增压列表": 0x91000000 | 0xC0 << 10 | 19 << 5, "增压类型": 0x52800000 | 4 << 5 | 8, "增压判断物品个数": 0xB9400000 | 0x23 << 10 | 19 << 5 | 8}.items() if v not in give]
     lost += [k for k, v in {"容量": 0x79C00000 | 0x42 << 10 | 19 << 5 | 8, "等级": 0xB9800000 | 0x40 << 10 | 19 << 5 | 9}.items() if v not in most]
     lost += ([] if 0x39400000 | 0x2C6 << 10 | 20 << 5 | 9 in make else ["充能开关"]) + ([] if 0xB9000000 | 7 << 10 | 31 in fix else ["损坏程度"]) + ([] if 0xB9800000 | 0x65 << 10 | 1 << 5 | 21 in hold else ["科技类别"])
+    lost += [k for k, v in {"属性名称表": 0x52800000 | 209 << 5 | 9, "属性基准": 0xB9400000 | 0x63 << 10 | 20 << 5 | 2, "属性标记": 0x39400000 | 0x2CF << 10 | 20 << 5 | 3}.items() if v not in stat]
     stubs = subprocess.run(["otool", "-Iv", thin], capture_output=True, text=True).stdout
     stub = {int(l.split()[0], 16) - 0x100000000 for l in stubs.splitlines() if l.startswith("0x") and l.endswith("_SteamAPI_RunCallbacks")}
     sb = sym["_ZN19cTkUserServiceSteam6UpdateEf"]
