@@ -17,7 +17,7 @@ def load(name):
         return json.load(r)
 
 def clean(s):
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", "", s or "")).strip()
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>|%NAME%", "", s or "")).strip()
 
 # 装上后的升级模块资料里只有英文名，按英文名对应到中文的模块或科技
 EXTRA = {"multi-tool": "护卫武器碎片", "exosuit": "套装模块", "movement system": "运动系统", "defence systems": "防御系统", "exocraft boosters": "强化艇推进",
