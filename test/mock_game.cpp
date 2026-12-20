@@ -154,9 +154,12 @@ eShipClass cGcPlayerShipOwnership::GetPlayerShipClass(int) const { return static
 void cGcPlayerShipOwnership::GetPlayerShipName(cTkFixedString<127, char> &o, int i) const { strcpy(o.s, i ? "晨\"星" : "远行者"); }
 enum eStatsType { ST = 999 };
 void cGcFrontendPageFunctions::DoTechStatSection(cGcTechnology const *, cGcNGuiLayer *, eItemPopupLayer, cGcInventoryIndex, cGcInventoryStore const *) {}
-struct cGcPlayerState { X bool IsReadableStat(eStatsType, float) const; X void GetStatBonusText(float, eStatsType, eStatsType, bool, bool, cTkFixedString<512, char> &) const; X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
+struct cGcPlayerState { X unsigned AwardUnits(int); X unsigned AwardNanites(int); X unsigned AwardSpecials(int); unsigned give(int at, int n) { auto &v = *reinterpret_cast<unsigned *>(reinterpret_cast<char *>(this) + at); if (n) v = 777; return v; } X bool IsReadableStat(eStatsType, float) const; X void GetStatBonusText(float, eStatsType, eStatsType, bool, bool, cTkFixedString<512, char> &) const; X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
 cGcPlayerShipOwnership *cGcPlayerState::GetPlayerShipOwnership() { return reinterpret_cast<cGcPlayerShipOwnership *>(gs); }
 void cGcPlayerState::Update(float) {}
+unsigned cGcPlayerState::AwardUnits(int n) { return give(0x894, n); }   // 传非 0 会变成 777，用来发现误记“累计赚取”的写法
+unsigned cGcPlayerState::AwardNanites(int n) { return give(0x898, n); }
+unsigned cGcPlayerState::AwardSpecials(int n) { return give(0x89C, n); }
 bool cGcPlayerState::IsReadableStat(eStatsType, float) const { return true; }
 void cGcPlayerState::GetStatBonusText(float v, eStatsType t, eStatsType, bool, bool, cTkFixedString<512, char> &o) const { snprintf(o.s, 512, t == 11 ? "+%.0f" : "%+.0f%%", t == 11 ? v : (v - 1) * 100); }
 bool cGcPlayerState::RepairTechnology(eInventoryChoice c, cGcInventoryIndex const &i, bool free, bool, bool kit) {   // 只认当前装备，与真实游戏一致

@@ -174,6 +174,14 @@ try:
     ok("整栏修复：清走占位零件，保留增压", tune("repair", 4, 1, all=1)["count"] == 2 and store(4, 1)["special"] == [[6, 0, 4]] and item(4, 1, 6, 0) is None and item(4, 1, 2, 1))
     ok("清走其他飞船的占位零件", tune("repair", 4, 0, all=1)["count"] == 1 and store(4, 0)["special"] == [] and item(4, 0, 8, 0) is None)
     ok("没有损坏时说明", "没有损坏" in tune("repair", 5, 0, x=6, y=0)["error"] and "没有需要修复" in tune("repair", 5, 0, all=1)["error"] and not tune("repair", 5, 0, x=99, y=0)["ok"])
+    # 货币
+    cash = lambda **k: json.loads(http("/api/money?" + urllib.parse.urlencode(k), "POST", {"X-NMS-Live": "1"})[1])
+    wallet = lambda: json.loads(http("/api/state")[1])["money"]
+    ok("三种货币互不影响", wallet() == [0, 0, 0] and cash(kind=0, value=4294967295)["ok"] and cash(kind=1, value=3000000000)["ok"] and cash(kind=2, value=12)["ok"] and wallet() == [4294967295, 3000000000, 12], wallet())
+    ok("货币可以改少、改成 0", cash(kind=0, value=5)["value"] == 5 and cash(kind=2, value=0)["ok"] and wallet() == [5, 3000000000, 0], wallet())
+    for k in (dict(kind=3, value=1), dict(kind=-1, value=1), dict(value=1), dict(kind=0), dict(kind=0, value=""), dict(kind=0, value="-1"), dict(kind=0, value="1.5"), dict(kind=0, value="4294967296"), dict(kind=0, value="9" * 30)):
+        ok(f"拒绝错误的货币参数 {k}", not cash(**k)["ok"] and wallet() == [5, 3000000000, 0])
+    ok("没有面板标记不能改货币", http("/api/money?kind=0&value=1", "POST")[0] == 403 and wallet()[0] == 5)
     ok("没有面板标记不能修复", http("/api/repair?choice=5&sub=1&all=1", "POST")[0] == 403)
     ok("没有面板标记的修改被拒", http("/api/set?choice=0&sub=-1&x=0&y=0&id=FUEL1&amount=1", "POST")[0] == 403)
     ok("外部域名访问被拒", http("/api/state", headers={"Host": "evil.example"})[0] == 403)

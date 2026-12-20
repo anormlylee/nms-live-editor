@@ -49,6 +49,8 @@ with tempfile.TemporaryDirectory() as t:
     lost += [k for k, v in {"容量": 0x79C00000 | 0x42 << 10 | 19 << 5 | 8, "等级": 0xB9800000 | 0x40 << 10 | 19 << 5 | 9}.items() if v not in most]
     lost += ([] if 0x39400000 | 0x2C6 << 10 | 20 << 5 | 9 in make else ["充能开关"]) + ([] if 0xB9000000 | 7 << 10 | 31 in fix else ["损坏程度"]) + ([] if 0xB9800000 | 0x65 << 10 | 1 << 5 | 21 in hold else ["科技类别"])
     lost += [k for k, v in {"属性名称表": 0x52800000 | 209 << 5 | 9, "属性基准": 0xB9400000 | 0x63 << 10 | 20 << 5 | 2, "属性标记": 0x39400000 | 0x2CF << 10 | 20 << 5 | 3}.items() if v not in stat]
+    for k, n, o in (("货币", "10AwardUnits", 0x894), ("纳米星团", "12AwardNanites", 0x898), ("水银", "13AwardSpecials", 0x89C)):
+        f = open(thin, "rb"); lost += [] if 0xB9400000 | o // 4 << 10 | 8 in words(f"_ZN14cGcPlayerState{n}Ei", 0x2C) else [k]; f.close()
     stubs = subprocess.run(["otool", "-Iv", thin], capture_output=True, text=True).stdout
     stub = {int(l.split()[0], 16) - 0x100000000 for l in stubs.splitlines() if l.startswith("0x") and l.endswith("_SteamAPI_RunCallbacks")}
     sb = sym["_ZN19cTkUserServiceSteam6UpdateEf"]

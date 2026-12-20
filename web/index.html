@@ -40,6 +40,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 #rolls{display:flex;flex-direction:column;gap:6px}#rolls button{text-align:left}#rolls button[aria-pressed=true]{border-color:var(--hot)}#rolls small{display:block;color:var(--dim)}
 #found small{display:block;color:var(--dim)}
 #msg{min-height:1.5em}#msg.bad{color:var(--bad)}#msg.good{color:var(--sub)}
+.money{display:grid;grid-template-columns:max-content max-content minmax(6em,12em) max-content max-content;gap:10px 12px;align-items:center}.money input{margin:0}.money b{font-weight:500}.money span{color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
 .empty{color:var(--dim);max-width:32em}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{display:flex;border:0;border-bottom:1px solid var(--line)}nav button{width:auto}aside{border:0;border-top:1px solid var(--line)}}
 </style>
@@ -67,8 +68,27 @@ function drawNav(){
     b.setAttribute('aria-current',g.key===group)
     if(/^(ship|tool)/.test(g.key)&&g.current)b.append(el('small',{textContent:' 当前'}))
     return b}))
+  if(state.money){const b=el('button',{textContent:'货币',onclick(){group='money';sel=null;draw();drawSide()}});b.setAttribute('aria-current',group==='money');$('nav').append(b)}
+}
+const MONEY=['货币','纳米星团','水银'],MOST=4294967295
+function drawMoney(){
+  if(!$('money0'))$('main').replaceChildren(el('h2',{textContent:'货币'}),el('div',{className:'money'},...MONEY.flatMap((t,k)=>{
+    const n=el('input',{type:'number',min:0,max:MOST,step:1,placeholder:'改成多少'}),go=v=>setMoney(k,v,n)
+    n.setAttribute('aria-label',t+'改成多少');n.onkeydown=e=>{if(e.key==='Enter')go(n.value)}
+    return[el('b',{textContent:t}),el('span',{id:'money'+k}),n,el('button',{className:'go',textContent:'修改',onclick(){go(n.value)}}),el('button',{textContent:'改到上限',onclick(){go(MOST)}})]})))
+  state.money.forEach((v,k)=>$('money'+k).textContent=v.toLocaleString('en-US'))   // 只更新数字，不打断正在输入的内容
+}
+async function setMoney(kind,value,box){
+  if(busy)return
+  const n=$('note'),show=(ok,t)=>{n.className=ok?'':'bad';n.textContent=t;clearTimeout(tune.t);tune.t=setTimeout(()=>n.textContent='',8000)}
+  if(!/^\d+$/.test(value)||+value>MOST)return show(false,`请输入 0 到 ${MOST.toLocaleString('en-US')} 之间的整数`)
+  busy=true
+  let r;try{r=await(await fetch(`/api/money?${new URLSearchParams({kind,value})}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
+  busy=false;if(r.ok)box.value='';await poll(true)
+  show(r.ok,r.ok?`${MONEY[kind]}已改为 ${r.value.toLocaleString('en-US')}`:r.error)
 }
 function drawMain(){
+  if(group==='money'&&state.money)return drawMoney()
   const g=state.groups.find(g=>g.key===group)||state.groups[0];group=g.key
   $('main').replaceChildren(...g.stores.filter(s=>s.slots.includes(1)).flatMap(s=>{
     const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
@@ -94,7 +114,7 @@ function drawMain(){
 function draw(){drawNav();drawMain()}
 function drawSide(){
   const side=$('side')
-  if(!sel||!state){side.replaceChildren(el('p',{textContent:'点一个格子来修改。改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
+  if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
   msg.setAttribute('role','status')
   const out=[el('h3',{textContent:cur?name(cur.id):'空格子'}),el('p',{textContent:cur?cur.id:`${s.name}，第 ${sel.y+1} 行第 ${sel.x+1} 列`})]

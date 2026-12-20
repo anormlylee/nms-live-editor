@@ -145,8 +145,10 @@ static struct {
     void *(*vehiclePrimary)(void *);
     int (*vehicleType)(void *);
     const char *(*vehicleName)(void *, int);
+    unsigned (*award[3])(void *, int);   // 发放货币、纳米星团、水银
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
+static const int kMoney = 0x894;   // 玩家数据里三种货币的位置，依次是货币、纳米星团、水银，都是无符号 32 位
 static const int kStats = 209, kStatBase = 0x18C, kStatFlag = 0x2CF;   // 后两个是科技资料里显示属性时用到的位置
 static const int kAnyShipClass = 12, kChargeable = 0x2C6, kCategory = 0x194, kNoCategory = 18;   // 中间两个是科技资料里“需要充能”和“类别”的位置
 static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8, gToolOffset = 0x2AFCF0, gVehicleOffset = 0xDF160;
@@ -223,6 +225,9 @@ static void resolve() {
     get(G.vehiclePrimary, "_ZNK25cGcPlayerVehicleOwnership10GetPrimaryEv");
     get(G.vehicleType, "_ZNK25cGcPlayerVehicleOwnership14GetPrimaryTypeEv");
     get(G.vehicleName, "_ZNK25cGcPlayerVehicleOwnership20GetPlayerVehicleNameE12eVehicleType");
+    get(G.award[0], "_ZN14cGcPlayerState10AwardUnitsEi");
+    get(G.award[1], "_ZN14cGcPlayerState12AwardNanitesEi");
+    get(G.award[2], "_ZN14cGcPlayerState13AwardSpecialsEi");
     get(subIndex, "_ZNK14cGcPlayerState36GetCurrentInventorySubIndexForChoiceE16eInventoryChoice");
     get(G.steamUpdate, "_ZN19cTkUserServiceSteam6UpdateEf");
     get(gsUpdate, "_ZN12cGcGameState6UpdateEf");
@@ -270,6 +275,9 @@ static void resolve() {
     if (!contains(statPage, 0x6A0 / 4, 0x52800000 | kStats << 5 | 9) || !contains(statPage, 0x6A0 / 4, 0xB9400000 | kStatBase / 4 << 10 | 20 << 5 | 2) ||
         !contains(statPage, 0x6A0 / 4, 0x39400000 | kStatFlag << 10 | 20 << 5 | 3))
         gProblem = "属性显示的数据结构已变化";
+
+    for (int i = 0; i < 3; i++)
+        if (!contains(reinterpret_cast<void *>(G.award[i]), 0x2C / 4, 0xB9400000 | (kMoney / 4 + i) << 10 | 8)) gProblem = "货币的位置对不上";
 
     gToolOffset = pairOffset(subIndex, 0x64 / 4);
     void *pv = reinterpret_cast<void *>(G.pageValid);
@@ -339,6 +347,7 @@ static char *inventory() {
     return G.gameState(G.app) + gPlayerOffset + gInventoryOffset;
 }
 
+static uint32_t *money() { return reinterpret_cast<uint32_t *>(G.gameState(G.app) + gPlayerOffset + kMoney); }
 static void *tools() { return G.gameState(G.app) + gToolOffset; }
 static void *vehicles() { return G.gameState(G.app) + gVehicleOffset; }
 static bool techOnly(int c) { return c == 1 || c == 3 || c == 5 || c == 8 || c == 11; }
@@ -496,6 +505,8 @@ static std::string readState() {
         }
         group("freighter", "货船", ks, -1, true);
     }
+    r += "],\"money\":[";
+    for (int i = 0; i < 3; i++) r += (i ? "," : "") + std::to_string(money()[i]);
     return r + "]}";
 }
 
@@ -889,6 +900,26 @@ static bool repairAt(char *inv, const Handle &h, Store s, int choice, int x, int
     return !broken(s, x, y);
 }
 
+// 货币：kind=0 货币、1 纳米星团、2 水银，value=改成多少
+static std::string setMoney(const Args &a) {
+    int kind;
+    auto v = a.find("value");
+    if (!num(a, "kind", kind) || kind < 0 || kind > 2) return fail("货币种类不对");
+    if (v == a.end() || v->second.empty() || v->second.size() > 10 || v->second.find_first_not_of("0123456789") != std::string::npos || strtoull(v->second.c_str(), nullptr, 10) > UINT32_MAX)
+        return fail("数量要在 0 到 4294967295 之间");
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
+    uint32_t want = static_cast<uint32_t>(strtoull(v->second.c_str(), nullptr, 10)), old = money()[kind];
+    money()[kind] = want;
+    G.award[kind](G.gameState(G.app) + gPlayerOffset, 0);   // 发放 0：让游戏刷新显示和统计，又不计入“累计赚取”
+    if (money()[kind] != want) return fail("游戏没有接受这个数量");
+    static const char *const names[] = {"货币", "纳米星团", "水银"};
+    say("修改 %s %u -> %u", names[kind], old, want);
+    return "{\"ok\":true,\"value\":" + std::to_string(want) + "}";
+}
+
 // 修复：给出 x、y 修一格，all=1 修整栏，不扣材料。增压：on=1/0，给出 x、y 改一格，all=1 改整栏。扩格：count=几格，或 all=1 开到上限
 static std::string tune(const Args &a, const std::string &op) {
     int choice, sub, x = 0, y = 0, on = 0, count = 0, all = 0;
@@ -1047,15 +1078,15 @@ static void handle(int fd) {
     if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
-    bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair";
+    bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money";
     bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls";
-    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend || cash))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : cash ? setMoney(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
