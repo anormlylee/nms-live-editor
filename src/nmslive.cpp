@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define API __attribute__((visibility("default")))
 extern "C" void SteamAPI_RunCallbacks() __attribute__((weak_import));
@@ -72,6 +73,7 @@ struct Store {
     const Vec &items() const { return at<Vec>(0x88); }
     const Vec &specials() const { return at<Vec>(0xC0); }
     int grade() const { return at<int32_t>(0x100); }
+    const char *name() const { return p + 0x104; }   // 贮藏箱的自定义名称，最长 256 字节
     bool valid(int x, int y) const { return at<uint64_t>(y * 8) >> x & 1; }
     bool sane() const {
         return width() > 0 && width() <= 16 && height() > 0 && height() <= 16 && items().size <= 256 &&
@@ -104,10 +106,20 @@ static struct {
     void (*shipName)(void *, char *, int);
     void *(*freighterOwnership)(void *, int);
     bool (*ownsFreighter)(void *);
+    void (*freighterStorage)(Vec *);          // 货船页当前显示的贮藏箱
+    int (*toolCount)(void *);
+    int (*toolPrimary)(void *);
+    char *(*toolStore)(void *, int);
+    void (*toolName)(void *, int, char *);
+    char *(*simulation)(void *);
+    bool (*pageValid)(void *, int);           // 游戏物品界面是否显示某个标签
+    void *(*vehiclePrimary)(void *);
+    int (*vehicleType)(void *);
+    const char *(*vehicleName)(void *, int);
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
 static const int kAnyShipClass = 12;
-static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8;
+static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8, gToolOffset = 0x2AFCF0, gVehicleOffset = 0xDF160;
 static std::string gProblem;   // 非空表示与当前游戏版本不兼容，停用读写
 static std::atomic<uint64_t> gFrames{0}, gThread{0}, gThreadChanges{0};
 
@@ -119,6 +131,15 @@ static bool contains(const void *fn, int words, uint32_t want) {
     return false;
 }
 
+// 找出“存档状态 + 偏移”这对相邻指令：add x8, x0, #高位, lsl #12；add x0, x8, #低位
+static int pairOffset(const void *fn, int words) {
+    auto *w = static_cast<const uint32_t *>(fn);
+    for (int i = 0; i + 1 < words; i++)
+        if ((w[i] & 0xFFC003FF) == 0x91400008 && (w[i + 1] & 0xFFC003FF) == 0x91000100)
+            return (w[i] >> 10 & 0xFFF) << 12 | (w[i + 1] >> 10 & 0xFFF);
+    return -1;
+}
+
 static void resolve() {
     std::string missing;
     auto get = [&](auto &out, const char *name) {
@@ -127,7 +148,7 @@ static void resolve() {
         out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
         return p;
     };
-    void *gsUpdate, *psUpdate, *isFull, *add;
+    void *gsUpdate, *psUpdate, *isFull, *add, *subIndex;
     get(G.app, "gApplication");
     get(G.gameState, "_ZN14cGcApplication12GetGameStateEv");
     get(G.reality, "_ZN14cGcApplication17GetRealityManagerEv");
@@ -146,6 +167,17 @@ static void resolve() {
     get(G.shipName, "_ZNK22cGcPlayerShipOwnership17GetPlayerShipNameER14cTkFixedStringILi127EcEi");
     get(G.freighterOwnership, "_ZN12cGcGameState27GetPlayerFreighterOwnershipEi");
     get(G.ownsFreighter, "_ZNK27cGcPlayerFreighterOwnership13OwnsFreighterEv");
+    get(G.freighterStorage, "_ZN24cGcFrontendPageFunctions30GetFreighterStorageInventoriesERN5TkStd17TkVectorExtentionI16eInventoryChoiceNS0_13DefaultConfigILin1EEENS0_9tk_vectorIS2_Lin1ENS0_17null_stack_bufferEEEEE");
+    get(G.toolCount, "_ZNK27cGcPlayerMultitoolOwnership21GetNumberOfMultitoolsEv");
+    get(G.toolPrimary, "_ZNK27cGcPlayerMultitoolOwnership24GetPrimaryMultitoolIndexEv");
+    get(G.toolStore, "_ZNK27cGcPlayerMultitoolOwnership12GetInventoryEi");
+    get(G.toolName, "_ZNK27cGcPlayerMultitoolOwnership7GetNameEiR14cTkFixedStringILi127EcE");
+    get(G.simulation, "_ZN14cGcApplication13GetSimulationEv");
+    get(G.pageValid, "_ZNK18cGcFrontendManager28IsInventoryPageValidToAccessE13eFrontendPage");
+    get(G.vehiclePrimary, "_ZNK25cGcPlayerVehicleOwnership10GetPrimaryEv");
+    get(G.vehicleType, "_ZNK25cGcPlayerVehicleOwnership14GetPrimaryTypeEv");
+    get(G.vehicleName, "_ZNK25cGcPlayerVehicleOwnership20GetPlayerVehicleNameE12eVehicleType");
+    get(subIndex, "_ZNK14cGcPlayerState36GetCurrentInventorySubIndexForChoiceE16eInventoryChoice");
     get(G.steamUpdate, "_ZN19cTkUserServiceSteam6UpdateEf");
     get(gsUpdate, "_ZN12cGcGameState6UpdateEf");
     get(psUpdate, "_ZN14cGcPlayerState6UpdateEf");
@@ -177,6 +209,15 @@ static void resolve() {
         !contains(add, 0x2D4 / 4, 0xF9400000 | 0x90 / 8 << 10 | 19 << 5 | 9) ||
         !contains(reinterpret_cast<void *>(G.setElement), 0x164 / 4, 0x91000000 | 0x30 << 10 | 23 << 5 | 23))
         gProblem = "栏位数据结构已变化";
+
+    gToolOffset = pairOffset(subIndex, 0x64 / 4);
+    void *pv = reinterpret_cast<void *>(G.pageValid);
+    gVehicleOffset = pairOffset(pv, 0xA4 / 4);
+    if (gToolOffset < 0) gProblem = "多用途工具的位置对不上";
+    if (gVehicleOffset < 0 || !contains(pv, 0xA4 / 4, 0xB9400000 | 0x10 / 4 << 10 | 8) ||
+        !contains(pv, 0xA4 / 4, 0x91400000 | 0x258 << 10 | 8) ||
+        !contains(pv, 0xA4 / 4, 0xF9400000 | 0x7770 / 8 << 10 | 8 << 5 | 8))
+        gProblem = "载具的位置对不上";
 }
 
 // ---------------------------------------------------------------- 在游戏线程里执行的任务
@@ -237,25 +278,65 @@ static char *inventory() {
     return G.gameState(G.app) + gPlayerOffset + gInventoryOffset;
 }
 
-struct Kind { int choice; const char *name; bool tech; };
-static const Kind kSuit[] = {{0, "主栏位", false}, {2, "货舱", false}, {1, "科技", true}};
-static const Kind kShip[] = {{4, "主栏位", false}, {6, "货舱", false}, {5, "科技", true}};
-static const Kind kFreighter[] = {{7, "主栏位", false}, {9, "货舱", false}, {8, "科技", true}};
+static void *tools() { return G.gameState(G.app) + gToolOffset; }
+static void *vehicles() { return G.gameState(G.app) + gVehicleOffset; }
+static bool techOnly(int c) { return c == 1 || c == 3 || c == 5 || c == 8 || c == 11; }
 
-static bool known(int choice, int sub) {
-    return (choice >= 4 && choice <= 6) ? sub >= 0 && sub < 12 : choice >= 0 && choice <= 9 && choice != 3 && sub == -1;
-}
 static bool hasFreighter() {
     void *f = G.freighterOwnership(G.gameState(G.app), 0);
     return f && G.ownsFreighter(f);
 }
-static bool techOnly(int c) { return c == 1 || c == 5 || c == 8; }
+// 与游戏里的载具标签同一条件：当前选用的载具已经召唤出来，并且所在环境能用载具
+static bool hasVehicle() {
+    auto *v = static_cast<char *>(G.vehiclePrimary(vehicles()));
+    if (*reinterpret_cast<uint32_t *>(v + 0x10) == 0x7FFFF) return false;
+    if (!*reinterpret_cast<void **>(G.simulation(G.app) + 0x258000 + 0x7770)) return false;   // 正在切换场景
+    return G.pageValid(nullptr, 2);
+}
+// 货船页当前显示的贮藏箱，由游戏自己按“建了哪些、是否在范围内”算出
+static std::vector<int> storages() {
+    std::vector<int> r;
+    if (!hasFreighter()) return r;
+    static Vec v{};   // 内存由游戏分配，反复使用同一块
+    v.size = 0;
+    G.freighterStorage(&v);
+    for (uint32_t i = 0; i < v.size && i < 64; i++) {
+        int c = static_cast<int *>(v.ptr)[i];
+        if (c >= 12 && c <= 21) r.push_back(c);
+    }
+    return r;
+}
 
-static std::string dumpStore(Store s, const Kind &k, int sub) {
+// 按“栏位编号 + 子编号”找到栏位；只认游戏物品界面里会出现的栏位。返回空串表示找到了
+static std::string locate(char *inv, int choice, int sub, Handle &h, Store &s) {
+    h = {nullptr, choice, sub};
+    if (choice == 3) {   // 子编号是第几把多用途工具
+        if (sub < 0 || sub >= 6 || sub >= G.toolCount(tools())) return "没有这把多用途工具";
+        // 手上这把的数据在玩家身上，其余的在收藏列表里
+        if (sub == G.toolPrimary(tools())) h = {nullptr, 3, -1};
+        else h = {G.toolStore(tools(), sub), -1, -1};
+    } else if (choice >= 4 && choice <= 6) {
+        if (sub < 0 || sub >= 12 || !G.hasShip(G.shipOwnership(), sub)) return "这个飞船位没有飞船";
+    } else if (choice == 10 || choice == 11) {
+        if (!hasVehicle() || sub != G.vehicleType(vehicles())) return "这辆载具现在没有召唤出来";
+    } else if (sub != -1 || choice < 0 || choice > 21) {
+        return "栏位参数不对";
+    } else if (choice >= 12) {
+        bool found = false;
+        for (int c : storages()) found |= c == choice;
+        if (!found) return "这个贮藏箱现在不可用";
+    } else if (choice >= 7 && !hasFreighter()) {
+        return "还没有货船";
+    }
+    s.p = h.store ? static_cast<char *>(h.store) : G.store(inv, h.choice, h.sub);
+    return s.p && s.sane() ? "" : "栏位数据不正常，没有修改";
+}
+
+static std::string dumpStore(Store s, int choice, int sub, const std::string &name) {
     char b[256];
-    snprintf(b, sizeof b, "{\"choice\":%d,\"sub\":%d,\"name\":\"%s\",\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"slots\":[",
-             k.choice, sub, k.name, k.tech ? "true" : "false", s.width(), s.height(), s.capacity(), s.grade());
-    std::string r = b;
+    snprintf(b, sizeof b, ",\"choice\":%d,\"sub\":%d,\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"slots\":[",
+             choice, sub, techOnly(choice) ? "true" : "false", s.width(), s.height(), s.capacity(), s.grade());
+    std::string r = "{\"name\":" + quote(name) + b;
     for (int y = 0; y < s.height(); y++)
         for (int x = 0; x < s.width(); x++) r += s.valid(x, y) ? (r.back() == '[' ? "1" : ",1") : (r.back() == '[' ? "0" : ",0");
     r += "],\"special\":[";
@@ -282,19 +363,23 @@ static std::string readState() {
     if (!suit.p || !suit.sane()) return fail("玩家背包数据不正常，已停止读取");
     if (suit.width() < 2) return fail("还没有进入存档");
     std::string r = "{\"ok\":true,\"groups\":[";
-    auto group = [&](const char *key, const std::string &name, const Kind (&ks)[3], int sub, bool current) {
+    typedef std::vector<std::pair<int, std::string>> Kinds;
+    auto group = [&](const std::string &key, const std::string &name, const Kinds &ks, int sub, bool current) {
         std::string stores;
         for (auto &k : ks) {
-            Store s{G.store(inv, k.choice, sub)};
-            if (!s.p || !s.sane() || (!s.capacity() && !s.items().size)) continue;
-            stores += (stores.empty() ? "" : ",") + dumpStore(s, k, sub);
+            Handle h;
+            Store s;
+            int n = k.first >= 12 ? -1 : sub;
+            if (!locate(inv, k.first, n, h, s).empty() || (!s.capacity() && !s.items().size)) continue;
+            stores += (stores.empty() ? "" : ",") + dumpStore(s, k.first, n, k.second);
         }
         if (stores.empty()) return;
         if (r.back() != '[') r += ",";
-        r += std::string("{\"key\":\"") + key + "\",\"name\":" + quote(name) + ",\"current\":" + (current ? "true" : "false") +
+        r += "{\"key\":\"" + key + "\",\"name\":" + quote(name) + ",\"current\":" + (current ? "true" : "false") +
              ",\"stores\":[" + stores + "]}";
     };
-    group("suit", "外骨骼背包", kSuit, -1, true);
+    // 顺序与游戏物品界面的标签一致
+    group("suit", "外骨骼背包", {{0, "主栏位"}, {2, "货舱"}, {1, "科技"}}, -1, true);
     void *own = G.shipOwnership();
     char *now = G.store(inv, 4, -1);   // 传 -1 时游戏返回当前使用的飞船
     for (int i = 0; i < 12; i++) {
@@ -302,11 +387,30 @@ static std::string readState() {
         char nm[256] = {0};
         G.shipName(own, nm, i);
         nm[126] = 0;
-        char key[16];
-        snprintf(key, sizeof key, "ship%d", i);
-        group(key, nm[0] ? nm : "飞船 " + std::to_string(i + 1), kShip, i, G.store(inv, 4, i) == now);
+        group("ship" + std::to_string(i), nm[0] ? nm : "飞船 " + std::to_string(i + 1),
+              {{4, "主栏位"}, {6, "货舱"}, {5, "科技"}}, i, G.store(inv, 4, i) == now);
     }
-    if (hasFreighter()) group("freighter", "货船", kFreighter, -1, true);
+    for (int i = 0, n = G.toolCount(tools()); i < n && i < 6; i++) {
+        char nm[256] = {0};
+        G.toolName(tools(), i, nm);
+        nm[126] = 0;
+        group("tool" + std::to_string(i), nm[0] ? nm : "多用途工具 " + std::to_string(i + 1), {{3, "科技"}}, i,
+              i == G.toolPrimary(tools()));
+    }
+    if (hasVehicle()) {
+        int t = G.vehicleType(vehicles());
+        const char *nm = G.vehicleName(vehicles(), t);
+        group("vehicle", nm && *nm ? nm : "载具", {{10, "主栏位"}, {11, "科技"}}, t, true);
+    }
+    if (hasFreighter()) {
+        Kinds ks = {{7, "主栏位"}, {9, "货舱"}, {8, "科技"}};
+        for (int c : storages()) {
+            Store s{G.store(inv, c, -1)};
+            std::string nm(s.name(), strnlen(s.name(), 255));
+            ks.push_back({c, nm.empty() || nm == "BLD_STORAGE_NAME" ? "贮藏箱 " + std::to_string(c - 12) : nm});
+        }
+        group("freighter", "货船", ks, -1, true);
+    }
     return r + "]}";
 }
 
@@ -324,19 +428,18 @@ static bool num(const Args &a, const char *k, int &v) {
 
 static std::string edit(const Args &a, bool removing) {
     int choice, sub, x, y;
-    if (!num(a, "choice", choice) || !num(a, "sub", sub) || !num(a, "x", x) || !num(a, "y", y) || !known(choice, sub))
+    if (!num(a, "choice", choice) || !num(a, "sub", sub) || !num(a, "x", x) || !num(a, "y", y))
         return fail("栏位参数不对");
     char *inv = inventory();
     if (!inv) return fail("游戏还没初始化完");
     Store suit{G.store(inv, 0, -1)};
     if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
-    if (choice >= 4 && choice <= 6 && !G.hasShip(G.shipOwnership(), sub)) return fail("这个飞船位没有飞船");
-    if (choice >= 7 && !hasFreighter()) return fail("还没有货船");
-    Store s{G.store(inv, choice, sub)};
-    if (!s.p || !s.sane()) return fail("栏位数据不正常，没有修改");
+    Handle h;
+    Store s;
+    std::string why = locate(inv, choice, sub, h, s);
+    if (!why.empty()) return fail(why);
     if (x < 0 || y < 0 || x >= s.width() || y >= s.height() || !s.valid(x, y)) return fail("这个格子还没解锁");
 
-    Handle h{nullptr, choice, sub};
     Element *cur = s.find(x, y), old{};
     if (cur) old = *cur;
     // 面板提交时带上它看到的旧编号；中途在游戏里挪动过物品就拒绝，避免改错

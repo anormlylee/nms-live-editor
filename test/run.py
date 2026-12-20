@@ -65,12 +65,22 @@ try:
     time.sleep(.5); s2 = json.loads(http("/api/status")[1])
     ok("忽略非每帧更新的调用", 5 < s2["frames"] - s["frames"] < 60, (s, s2))
     st = json.loads(http("/api/state")[1])
-    ok("读出背包、两艘飞船和货船", [g["key"] for g in st["groups"]] == ["suit", "ship0", "ship1", "freighter"], st)
+    G = {g["key"]: g for g in st["groups"]}
+    ok("栏目及顺序与游戏标签一致", list(G) == ["suit", "ship0", "ship1", "tool0", "tool1", "tool2", "vehicle", "freighter"], list(G))
+    ok("认出手上的多用途工具和名称", [G[f"tool{i}"]["current"] for i in range(3)] == [False, True, False] and G["tool2"]["name"] == "工具2")
+    ok("手上的多用途工具读最新数据，其余读收藏列表", item(3, 1, 0, 0)["amount"] == 90 and item(3, 0, 0, 0)["amount"] == 11)
+    ok("载具显示当前召唤的那辆", G["vehicle"]["name"] == "巨像" and [(s["choice"], s["sub"], s["tech"]) for s in G["vehicle"]["stores"]] == [(10, 2, False), (11, 2, True)], G["vehicle"])
+    ok("货船列出已建的贮藏箱和名称", [(s["choice"], s["name"]) for s in G["freighter"]["stores"]] == [(7, "主栏位"), (9, "货舱"), (8, "科技"), (12, "贮藏箱 0"), (15, '矿石"仓')], G["freighter"])
     ok("认出当前飞船和特殊船名", [g["current"] for g in st["groups"][1:3]] == [False, True] and st["groups"][2]["name"] == '晨"星')
     ok("格子解锁状态", sum(st["groups"][0]["stores"][0]["slots"]) == 24)
 
     ok("不列出没有格子的栏位", [s["choice"] for s in st["groups"][1]["stores"]] == [4, 5])
 
+    ok("手上的多用途工具可装科技", post("set", 3, 1, 1, 0, id="BOLT")["ok"] and item(3, 1, 1, 0)["amount"] == 100 and item(3, 0, 1, 0) is None)
+    ok("收着的多用途工具可装、改、移除科技", post("set", 3, 2, 1, 0, id="BOLT")["ok"] and post("set", 3, 2, 1, 0, id="BOLT", amount=7)["amount"] == 7 and item(3, 2, 1, 0)["amount"] == 7
+       and item(3, 1, 1, 0)["amount"] == 100 and post("remove", 3, 2, 1, 0)["ok"] and item(3, 2, 1, 0) is None)
+    ok("贮藏箱可改可放", post("set", 15, -1, 1, 0, id="LAND1", amount=500)["amount"] == 500 and post("set", 12, -1, 0, 0, id="CASING", amount=2)["ok"] and item(12, -1, 0, 0)["id"] == "CASING")
+    ok("载具可放物品和科技", post("set", 10, 2, 1, 0, id="OXYGEN", amount=9)["ok"] and post("set", 11, 2, 0, 0, id="VEHICLE_GUN")["amount"] == 100)
     ok("改数量", post("set", 0, -1, 0, 0, id="FUEL1", amount=1234)["ok"] and item(0, -1, 0, 0)["amount"] == 1234)
     ok("超出上限按上限", post("set", 0, -1, 0, 0, id="FUEL1", amount=99999999)["amount"] == 9999)
     ok("新增原料", post("set", 0, -1, 5, 1, id="OXYGEN", amount=500, seen="")["ok"] and item(0, -1, 5, 1)["type"] == 0)
@@ -86,7 +96,10 @@ try:
         "拒绝过长编号": post("set", 0, -1, 7, 0, id="A" * 40, amount=1), "拒绝科技装错位置": post("set", 1, -1, 5, 0, id="LAUNCHER"),
         "拒绝在科技栏放原料": post("set", 1, -1, 5, 0, id="FUEL1", amount=1), "拒绝零数量": post("set", 0, -1, 0, 0, id="FUEL1", amount=0),
         "拒绝非数字": post("set", 0, -1, 0, 0, id="FUEL1", amount="1x"), "拒绝无充能科技改数量": post("set", 1, -1, 1, 0, id="SCAN1", amount=5),
-        "拒绝没有飞船的位置": post("set", 4, 7, 0, 0, id="FUEL1", amount=1), "拒绝范围外栏位": post("set", 3, -1, 0, 0, id="FUEL1", amount=1),
+        "拒绝没有飞船的位置": post("set", 4, 7, 0, 0, id="FUEL1", amount=1), "拒绝范围外栏位": post("set", 22, -1, 0, 0, id="FUEL1", amount=1),
+        "拒绝没建的贮藏箱": post("set", 13, -1, 0, 0, id="FUEL1", amount=1), "拒绝不存在的多用途工具": post("set", 3, 3, 0, 0, id="LASER"),
+        "拒绝没召唤的载具": post("set", 10, 1, 0, 0, id="FUEL1", amount=1), "拒绝多用途工具放原料": post("set", 3, 1, 5, 0, id="FUEL1", amount=1),
+        "拒绝多用途工具装飞船科技": post("set", 3, 0, 5, 0, id="LAUNCHER"), "拒绝贮藏箱装科技": post("set", 12, -1, 5, 0, id="LASER"),
         "拒绝已变化的格子": post("set", 0, -1, 0, 0, id="OXYGEN", amount=1, seen="LAND1"), "拒绝移除空格子": post("remove", 0, -1, 8, 0)}.items():
         ok(name, not r["ok"] and r["error"], r)
     r = post("set", 4, 1, 2, 1, id="REJECT", amount=1)
@@ -101,13 +114,15 @@ try:
     if not keep:
         p.terminate(); p.wait()
         time.sleep(1.1)
-        p = subprocess.Popen([inst + "/launch", exe], env={**env, "MOCK_NO_FREIGHTER": "1"}, stdout=subprocess.DEVNULL)
+        p = subprocess.Popen([inst + "/launch", exe], env={**env, "MOCK_NEWBIE": "1"}, stdout=subprocess.DEVNULL)
         for _ in range(100):
             try: g = json.loads(http("/api/state")[1]); break
             except OSError: time.sleep(.05)
-        ok("没有货船时不显示货船", [i["key"] for i in g["groups"]] == ["suit", "ship0", "ship1"], g)
+        ok("没有货船和载具时不显示", [i["key"] for i in g["groups"]] == ["suit", "ship0", "ship1", "tool0", "tool1", "tool2"], g)
         r = post("set", 7, -1, 1, 0, id="CASING", amount=1)
         ok("没有货船时拒绝修改", r["error"] == "还没有货船", r)
+        ok("没有货船时拒绝改贮藏箱", not post("set", 12, -1, 1, 0, id="CASING", amount=1)["ok"])
+        ok("没有载具时拒绝修改", not post("set", 10, 2, 1, 0, id="CASING", amount=1)["ok"])
 finally:
     if p.poll() is None: p.terminate(); p.wait()
     if bad: print("\n日志：\n" + log())

@@ -58,7 +58,7 @@ function drawNav(){
   $('nav').replaceChildren(...state.groups.map(g=>{
     const b=el('button',{textContent:g.name,onclick(){group=g.key;sel=null;draw();drawSide()}})
     b.setAttribute('aria-current',g.key===group)
-    if(g.key.startsWith('ship')&&g.current)b.append(el('small',{textContent:' 当前'}))
+    if(/^(ship|tool)/.test(g.key)&&g.current)b.append(el('small',{textContent:' 当前'}))
     return b}))
 }
 function drawMain(){
