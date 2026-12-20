@@ -191,7 +191,7 @@ try:
     ok("扣减后立刻补满，没锁定的不管", has(0, -1, 0, 5) == ("FUEL1", 9999, True) and has(0, -1, 1, 5) == ("CASING", 10, True) and has(0, -1, 4, 5) == ("LAND1", 50, False))
     before = item(0, -1, 0, 5); game(("use", 0, -1, 0, 5, 99999)); ok("一次用光也会放回同一格", item(0, -1, 0, 5) == before, item(0, -1, 0, 5))
     ok("锁定时不能改数量", "已锁定" in post("set", 0, -1, 0, 5, id="FUEL1", amount=5)["error"] and has(0, -1, 0, 5)[1] == 9999)
-    ok("重复锁定不出错", lock(0, -1, 0, 5)["ok"] and lock(0, -1, 0, 5, 0)["ok"] and not lock(0, -1, 0, 5, 0)["ok"])
+    ok("重复锁定不出错", lock(0, -1, 0, 5)["ok"] and lock(0, -1, 0, 5, 0)["ok"] and not lock(0, -1, 0, 5, 0)["ok"] and "FUEL1：在面板里解除，共补满 2 次" in log(), log()[-300:])
     game(("use", 0, -1, 0, 5, 9)); ok("解除后照常扣减", has(0, -1, 0, 5) == ("FUEL1", 9990, False))
     game(("swap", 0, -1, 1, 5, 4, "ANTIMATTER")); ok("格子换成别的物品时解除锁定，不覆盖", has(0, -1, 1, 5) == ("ANTIMATTER", 4, False))
     lock(0, -1, 2, 5); ok("在面板里移除物品会解除锁定", post("remove", 0, -1, 2, 5)["ok"] and (game(), item(0, -1, 2, 5))[1] is None)

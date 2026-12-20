@@ -438,6 +438,7 @@ struct Lock {
     int choice, sub;
     Element e;      // 锁定的物品，数量就是要保持的数量
     bool verify;    // 离开过游玩画面或栏位暂时不可用：回来后先确认还是原来那件
+    int times;      // 锁定后补满过几次，解除时写进日志
 };
 static std::vector<Lock> gLocks;   // 只在游戏线程里读写
 
@@ -449,7 +450,7 @@ static Lock *lockAt(int choice, int sub, int x, int y) {
 static bool unlock(int choice, int sub, int x, int y, const char *why) {
     Lock *l = lockAt(choice, sub, x, y);
     if (!l) return false;
-    say("解除锁定 栏位%d/%d (%d,%d) %.16s：%s", choice, sub, x, y, l->e.id, why);
+    say("解除锁定 栏位%d/%d (%d,%d) %.16s：%s，共补满 %d 次", choice, sub, x, y, l->e.id, why, l->times);
     gLocks.erase(gLocks.begin() + (l - gLocks.data()));
     return true;
 }
@@ -483,6 +484,7 @@ static std::string refill(char *inv, Lock &l) {
         G.setElement(inv, &h, &e);
         cur = s.find(x, y);
         if (!cur || memcmp(cur->id, e.id, 16) || cur->amount < e.amount) return "游戏没有接受补满";
+        l.times++;
     }
     l.e = *cur;
     return "";
@@ -1023,9 +1025,10 @@ static std::string setLock(const Args &a) {
     if (seen != a.end() && seen->second != std::string(cur->id, strnlen(cur->id, 16))) return fail("格子里的物品已经变了，请看最新画面再改");
     if (!lockAt(choice, sub, x, y)) {
         int old = cur->amount;
-        Lock l{choice, sub, *cur, true};   // true：第一次一定会按上限补满
+        Lock l{choice, sub, *cur, true, 0};   // true：第一次一定会按上限补满
         why = refill(inv, l);
         if (!why.empty()) return fail(why);
+        l.times = 0;
         gLocks.push_back(l);
         say("锁定 栏位%d/%d (%d,%d) %.16s x%d -> x%d", choice, sub, x, y, l.e.id, old, l.e.amount);
     }
