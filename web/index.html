@@ -69,7 +69,7 @@ function drawMain(){
   const g=state.groups.find(g=>g.key===group)||state.groups[0];group=g.key
   $('main').replaceChildren(...g.stores.filter(s=>s.slots.includes(1)).flatMap(s=>{
     const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
-    const open=s.slots.reduce((a,b)=>a+b,0),left=s.limit-open,hot=s.special.filter(v=>v[2]===4&&s.slots[v[1]*s.w+v[0]]).length
+    const open=s.slots.reduce((a,b)=>a+b,0),left=s.limit-open,hot=s.special.filter(v=>v[2]===4&&v[0]<s.w&&s.slots[v[1]*s.w+v[0]]).length
     const act=(t,op,args,ask,off)=>el('button',{textContent:t,disabled:!!off,onclick(){if(!ask||confirm(ask))tune(op,s,args)}})
     const bar=el('div',{className:'bar'})
     if(s.limit)bar.append(act('加开 1 格','expand',{count:1},'',left<1),act('全部开满','expand',{all:1},`把“${s.name}”从 ${open} 格开到上限 ${s.limit} 格？开了以后不能收回。`,left<1))
