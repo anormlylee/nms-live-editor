@@ -1,0 +1,80 @@
+# No Man's Sky Live Inventory Editor (native macOS)
+
+English | [简体中文](README.md)
+
+Edit the items in your Exosuit, starships, multi-tools, exocraft, freighter and freighter storage containers, plus your currencies, while the game is running. Changes show up in the game immediately and are saved with your save file. The panel is a local web page in your browser. Its interface is in Simplified Chinese; items can also be searched by English name or ID.
+
+> Unofficial tool, not affiliated with Hello Games. Editing saves is at your own risk. Saves are backed up automatically at each launch, but keep your own backup too. Not recommended while playing online multiplayer.
+
+## Requirements
+
+- The native macOS version of No Man's Sky on Steam, on Apple silicon (M-series)
+- Xcode Command Line Tools (for `clang` and `make`): `xcode-select --install`
+- Python 3, only for the maintenance tools and offline tests
+
+## Install and use
+
+1. Download and build:
+   ```bash
+   git clone https://github.com/anormlylee/nms-live-editor.git
+   cd nms-live-editor
+   make
+   ```
+2. In Steam, open the game's Properties → General → Launch Options and enter (use your real full path):
+   `"/path/to/nms-live-editor/launch" %command%`
+3. Launch the game from Steam, load a save, and open <http://127.0.0.1:17777> in a browser.
+
+To turn it off, clear the launch option. Game files are never modified. The panel only accepts connections from this computer.
+
+## Which inventories are shown
+
+The panel follows the game's own inventory screen, using the game's own checks:
+
+- Exosuit, every starship and every multi-tool are always shown; the ones in use are marked as current.
+- Exocraft: only the selected one, and only while it is summoned.
+- Freighter: once you own one.
+- Storage containers: listed under the freighter, only those built aboard. When you are too far from the freighter the game hides them, and so does the panel.
+
+## Features
+
+- Search: whether an item fits a slot is decided by the game itself. Uninstalled upgrade modules and slot-expansion items count as items. If you pick something for the wrong inventory, the panel tells you where it belongs.
+- Supercharged slots: set or clear per slot, or for a whole technology inventory.
+- Expand inventories: add slots one at a time or up to the game's limit for the current class. Slots cannot be removed. Exocraft and storage containers cannot be expanded in the game, so they cannot be here either.
+- Install technology: select a technology slot to list everything that can be installed there. Upgrade modules can be installed directly: pick a module, then pick which of its stats should be at its maximum; the other stats are made as many and as high as possible too. If a game update changes the algorithm, the choice is withdrawn and the module is rolled at random, with a note in the log.
+- Repair: damaged technology, damaged slots and slots blocked by broken parts, one at a time or the whole inventory, at no material cost.
+- Currencies: Units, Nanites and Quicksilver, each from 0 to 4,294,967,295. Changes do not count towards "total earned" statistics.
+- Lock amount: lock an item and its stack is filled to the maximum and topped up again whenever it goes down, even if it is used up, sold, discarded or moved away (the original slot is refilled). Empty slots and technology cannot be locked. A lock is released automatically if the slot gets a different item, if the item is gone from its slot after loading or dying, or when you return to the save selection screen. Locks are not kept across game restarts.
+- Charge: only technology the game treats as chargeable shows a percentage and a "fill" button.
+
+## Save backups
+
+Before every launch, your saves are copied to `backups/YYYYMMDD-HHMMSS/`; the latest 20 are kept.
+To restore: quit the game and copy the `st_…` folder from a backup back into `~/Library/Application Support/HelloGames/NMS/`.
+
+## How it works
+
+- `launch`: backs up saves, then starts the game with the module loaded. If the module is missing or the backup fails, it starts the game normally without it.
+- `build/nmslive.dylib`: runs on the game's main thread once per frame, edits inventories by calling the game's own functions, and serves the local panel. It checks itself against the game at start-up and disables all editing if anything does not match.
+- `web/`: the panel and the item database.
+
+Log: `~/Library/Logs/nms-live-editor.log`.
+
+## Maintenance
+
+- `make test`: offline tests against a mock game. Does not touch the real game or saves.
+- `python3 -I tools/check_game.py`: run after a game update to check compatibility without launching the game.
+- `python3 -I tools/build_items.py`: rebuild the item database.
+
+## Credits and acknowledgements
+
+- [NMSE](https://github.com/vectorcmdr/NMSE) by vectorcmdr (AGPL-3.0): `web/items.json` is generated from its item data and Chinese translations (see `tools/build_items.py`). This is the only third-party content used directly, and the reason this project is licensed under AGPL-3.0.
+- [project-astro](https://github.com/dantnad/project-astro) by dantnad (MIT): its way of loading a module at game launch served as a reference. No code was copied.
+- [NMS.py](https://github.com/monkeyman192/NMS.py) by monkeyman192 (MIT): its documented game data structures served as a reference, each re-checked against the macOS build. No code was copied.
+
+Thanks to the authors of these projects and to the whole No Man's Sky modding community.
+
+No Man's Sky and the in-game item names and text are the property of Hello Games.
+
+## License
+
+Released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).

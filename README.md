@@ -1,15 +1,30 @@
-# 无人深空实时背包（Mac 原生版）
+# 无人深空实时背包修改器（Mac 原生版）
 
-在游戏运行时查看、修改外骨骼背包、飞船、多用途工具、载具、货船和货船贮藏箱里的物品。只适用于 Steam 的 Mac 原生版、苹果芯片。
+[English](README.en.md) | 简体中文
 
-## 使用
+在游戏运行时查看、修改外骨骼背包、飞船、多用途工具、载具、货船和货船贮藏箱里的物品，以及货币。改动立刻出现在游戏里，随游戏存档保存。面板是浏览器里的网页，界面为简体中文，物品也能按英文名或编号搜索。
 
-1. 编译：`make`
-2. 在 Steam 里打开游戏的“属性 → 通用 → 启动选项”，填入：
+> 非官方工具，与 Hello Games 无关。修改存档有风险，请自行承担；启动时会自动备份存档，但仍建议另做备份。不建议在联机时使用。
+
+## 运行要求
+
+- Steam 上的 Mac 原生版《无人深空》，苹果芯片（M 系列）
+- 已安装 Xcode 命令行工具（提供 `clang` 和 `make`）：`xcode-select --install`
+- 维护工具和离线测试需要 Python 3，平时使用不需要
+
+## 安装与使用
+
+1. 下载并编译：
+   ```bash
+   git clone https://github.com/anormlylee/nms-live-editor.git
+   cd nms-live-editor
+   make
+   ```
+2. 在 Steam 里打开游戏的“属性 → 通用 → 启动选项”，填入（换成你的实际完整路径）：
    `"/你放项目的位置/nms-live-editor/launch" %command%`
 3. 从 Steam 启动游戏并进入存档，用浏览器打开 <http://127.0.0.1:17777>
 
-停用：清空启动选项即可，游戏文件从未被改动。
+停用：清空启动选项即可，游戏文件从未被改动。面板只接受本机访问。
 
 ## 显示哪些栏目
 
@@ -20,7 +35,7 @@
 - 货船：拥有货船后显示。
 - 贮藏箱：列在货船页下方，只列货船上已建造的；离货船太远时，游戏里不显示，这里也不显示。
 
-## 检索、增压、扩格与修复
+## 功能
 
 - 检索：能不能放进当前栏位由游戏判断，不看资料库的分类。未安装的升级模块、扩展栏位道具是物品，放主栏位；搜到的东西放错栏位时会说明该放哪里。
 - 增压：科技栏可逐格设置或取消，也可整栏设置或取消。读档时如果增压格少于该等级的默认数量，游戏会自动补足。
@@ -51,8 +66,16 @@
 - `python3 -I tools/check_game.py`：游戏更新后先跑，不启动游戏就能判断是否仍兼容。
 - `python3 -I tools/build_items.py`：更新中文物品库。
 
-## 参考与许可
+## 引用与鸣谢
 
-- 启动时加载模块的做法参考 [project-astro](https://github.com/dantnad/project-astro)（MIT）。
-- 数据结构参考 [NMS.py](https://github.com/monkeyman192/NMS.py)（MIT），并按 Mac 版实际程序重新核对。
-- `web/items.json` 由 [NMSE](https://github.com/vectorcmdr/NMSE)（AGPL-3.0）的资料生成；若公开发布本项目，需遵守该许可。
+- [NMSE](https://github.com/vectorcmdr/NMSE)（vectorcmdr，AGPL-3.0）：`web/items.json` 中文物品库由它的物品资料和中文翻译生成，见 `tools/build_items.py`。这是本项目唯一直接使用的第三方内容，也是本项目采用 AGPL-3.0 的原因。
+- [project-astro](https://github.com/dantnad/project-astro)（dantnad，MIT）：参考了它随游戏启动加载模块的做法，没有复制代码。
+- [NMS.py](https://github.com/monkeyman192/NMS.py)（monkeyman192，MIT）：参考了它整理的游戏数据结构，并按 Mac 版实际程序逐一重新核对，没有复制代码。
+
+感谢以上项目的作者，以及整个无人深空改档社区。
+
+《无人深空》、游戏内的物品名称与文字归 Hello Games 所有。
+
+## 许可
+
+本项目以 [GNU Affero 通用公共许可证第 3 版（AGPL-3.0）](LICENSE) 发布。
