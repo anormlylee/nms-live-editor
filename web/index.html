@@ -66,12 +66,13 @@ function drawMain(){
   $('main').replaceChildren(...g.stores.flatMap(s=>{
     const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
     const it=new Map(s.items.map(i=>[i.x+','+i.y,i])),sp=new Map(s.special.map(v=>[v[0]+','+v[1],v[2]]))
-    for(let y=0;y<s.h;y++)for(let x=0;x<s.w;x++){
+    const rows=Math.ceil((s.slots.lastIndexOf(1)+1)/s.w)   // 末尾整行未解锁的不画
+    for(let y=0;y<rows;y++)for(let x=0;x<s.w;x++){
       const i=it.get(x+','+y),k=sp.get(x+','+y),me={choice:s.choice,sub:s.sub,x,y}
-      const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k===4?' bonus':'')+(i&&i.damage>0||k===0?' broken':'')+(s.slots[y*s.w+x]?'':' locked'),
+      const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k===4?' bonus':'')+(i?.type===1&&i.damage>0||k===0?' broken':'')+(s.slots[y*s.w+x]?'':' locked'),
         onclick(){sel=me;pick=null;draw();drawSide()}})
       b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',i?name(i.id):'空格子')
-      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:i.damage>0?'已损坏':i.type===1?(i.max>0?i.amount+' / '+i.max:''):i.amount}))
+      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:i.type===1?i.damage>0?'已损坏':(i.max>0?i.amount+' / '+i.max:''):i.amount}))
       grid.append(b)}
     return[el('h2',{textContent:`${s.name}　${s.items.length} / ${s.slots.reduce((a,b)=>a+b,0)} 格`}),grid]}))
 }

@@ -102,6 +102,8 @@ static struct {
     bool (*hasShip)(void *, int);
     int (*shipClass)(void *, int);
     void (*shipName)(void *, char *, int);
+    void *(*freighterOwnership)(void *, int);
+    bool (*ownsFreighter)(void *);
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
 static const int kAnyShipClass = 12;
@@ -142,6 +144,8 @@ static void resolve() {
     get(G.hasShip, "_ZNK22cGcPlayerShipOwnership12HasValidShipEi");
     get(G.shipClass, "_ZNK22cGcPlayerShipOwnership18GetPlayerShipClassEi");
     get(G.shipName, "_ZNK22cGcPlayerShipOwnership17GetPlayerShipNameER14cTkFixedStringILi127EcEi");
+    get(G.freighterOwnership, "_ZN12cGcGameState27GetPlayerFreighterOwnershipEi");
+    get(G.ownsFreighter, "_ZNK27cGcPlayerFreighterOwnership13OwnsFreighterEv");
     get(G.steamUpdate, "_ZN19cTkUserServiceSteam6UpdateEf");
     get(gsUpdate, "_ZN12cGcGameState6UpdateEf");
     get(psUpdate, "_ZN14cGcPlayerState6UpdateEf");
@@ -241,6 +245,10 @@ static const Kind kFreighter[] = {{7, "主栏位", false}, {9, "货舱", false},
 static bool known(int choice, int sub) {
     return (choice >= 4 && choice <= 6) ? sub >= 0 && sub < 12 : choice >= 0 && choice <= 9 && choice != 3 && sub == -1;
 }
+static bool hasFreighter() {
+    void *f = G.freighterOwnership(G.gameState(G.app), 0);
+    return f && G.ownsFreighter(f);
+}
 static bool techOnly(int c) { return c == 1 || c == 5 || c == 8; }
 
 static std::string dumpStore(Store s, const Kind &k, int sub) {
@@ -278,7 +286,7 @@ static std::string readState() {
         std::string stores;
         for (auto &k : ks) {
             Store s{G.store(inv, k.choice, sub)};
-            if (!s.p || !s.sane() || (s.width() < 2 && !s.items().size)) continue;
+            if (!s.p || !s.sane() || (!s.capacity() && !s.items().size)) continue;
             stores += (stores.empty() ? "" : ",") + dumpStore(s, k, sub);
         }
         if (stores.empty()) return;
@@ -298,7 +306,7 @@ static std::string readState() {
         snprintf(key, sizeof key, "ship%d", i);
         group(key, nm[0] ? nm : "飞船 " + std::to_string(i + 1), kShip, i, G.store(inv, 4, i) == now);
     }
-    group("freighter", "货船", kFreighter, -1, true);
+    if (hasFreighter()) group("freighter", "货船", kFreighter, -1, true);
     return r + "]}";
 }
 
@@ -323,6 +331,7 @@ static std::string edit(const Args &a, bool removing) {
     Store suit{G.store(inv, 0, -1)};
     if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
     if (choice >= 4 && choice <= 6 && !G.hasShip(G.shipOwnership(), sub)) return fail("这个飞船位没有飞船");
+    if (choice >= 7 && !hasFreighter()) return fail("还没有货船");
     Store s{G.store(inv, choice, sub)};
     if (!s.p || !s.sane()) return fail("栏位数据不正常，没有修改");
     if (x < 0 || y < 0 || x >= s.width() || y >= s.height() || !s.valid(x, y)) return fail("这个格子还没解锁");

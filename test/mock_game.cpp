@@ -49,7 +49,10 @@ int cGcPlayerInventory::SetInventoryElement(cGcInventoryHandle const &h, cGcInve
 int cGcPlayerInventory::RemoveFromInventory(cGcInventoryHandle const &h, cGcInventoryElement const &e) {
     auto *s = pick(h.choice, h.sub); auto *o = find(s, e.x, e.y), *b = static_cast<cGcInventoryElement *>(s->items.p);
     if (o) { memmove(o, o + 1, (b + s->items.size - o - 1) * 48); s->items.size--; } return 1; }
-struct cGcGameState { X void Update(float); };
+struct cGcPlayerFreighterOwnership { X bool OwnsFreighter() const; };
+bool cGcPlayerFreighterOwnership::OwnsFreighter() const { return !getenv("MOCK_NO_FREIGHTER"); }
+struct cGcGameState { X void Update(float); X cGcPlayerFreighterOwnership *GetPlayerFreighterOwnership(int); };
+cGcPlayerFreighterOwnership *cGcGameState::GetPlayerFreighterOwnership(int) { return reinterpret_cast<cGcPlayerFreighterOwnership *>(this); }
 void cGcGameState::Update(float) {}
 struct cGcRealityManager {
     X const void *LookupProductByID(TkID<128> const &) const;
@@ -84,6 +87,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "exit")) return 0;
     gApplication.data = gs;
     for (auto &r : S) for (auto &s : r) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; }
+    S[6][0].cap = 0; S[6][0].bits[0] = S[6][0].bits[1] = S[6][0].bits[2] = 0;   // 没有货舱的飞船
     static Special sp[] = {{3, 0, 4}, {4, 0, 0}}; S[5][0].sp = {2, 2, sp};
     put(0, -1, "FUEL1", 0, 0, 250, 9999, 0); put(0, -1, "CASING", 1, 0, 3, 10, 2); put(1, -1, "PROTECT", 0, 0, 40, 100, 1); put(1, -1, "SCAN1", 1, 0, -1, 0, 1);
     put(4, 0, "LAND1", 0, 0, 77, 9999, 0); put(5, 0, "LAUNCHER", 0, 0, 10, 200, 1); put(4, 1, "OXYGEN", 2, 1, 5, 9999, 0); put(7, -1, "ANTIMATTER", 0, 0, 2, 10, 2);

@@ -69,6 +69,8 @@ try:
     ok("认出当前飞船和特殊船名", [g["current"] for g in st["groups"][1:3]] == [False, True] and st["groups"][2]["name"] == '晨"星')
     ok("格子解锁状态", sum(st["groups"][0]["stores"][0]["slots"]) == 24)
 
+    ok("不列出没有格子的栏位", [s["choice"] for s in st["groups"][1]["stores"]] == [4, 5])
+
     ok("改数量", post("set", 0, -1, 0, 0, id="FUEL1", amount=1234)["ok"] and item(0, -1, 0, 0)["amount"] == 1234)
     ok("超出上限按上限", post("set", 0, -1, 0, 0, id="FUEL1", amount=99999999)["amount"] == 9999)
     ok("新增原料", post("set", 0, -1, 5, 1, id="OXYGEN", amount=500, seen="")["ok"] and item(0, -1, 5, 1)["type"] == 0)
@@ -96,6 +98,16 @@ try:
     ok("游戏仍在运行", p.poll() is None)
     if keep:
         print(f"模拟面板 http://127.0.0.1:{PORT} 进程 {p.pid}", flush=True); p.wait()
+    if not keep:
+        p.terminate(); p.wait()
+        time.sleep(1.1)
+        p = subprocess.Popen([inst + "/launch", exe], env={**env, "MOCK_NO_FREIGHTER": "1"}, stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            try: g = json.loads(http("/api/state")[1]); break
+            except OSError: time.sleep(.05)
+        ok("没有货船时不显示货船", [i["key"] for i in g["groups"]] == ["suit", "ship0", "ship1"], g)
+        r = post("set", 7, -1, 1, 0, id="CASING", amount=1)
+        ok("没有货船时拒绝修改", r["error"] == "还没有货船", r)
 finally:
     if p.poll() is None: p.terminate(); p.wait()
     if bad: print("\n日志：\n" + log())
