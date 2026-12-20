@@ -144,6 +144,17 @@ try:
         "拒绝不写格数": tune("expand", 8, -1), "拒绝扩展没有的货舱": tune("expand", 6, 0, all=1), "拒绝扩展没有的飞船": tune("expand", 4, 5, all=1)}.items():
         ok(name, not r["ok"] and r["error"], r)
     ok("没有面板标记不能扩格", http("/api/expand?choice=0&sub=-1&all=1", "POST")[0] == 403)
+    # 充能与修复
+    ok("区分要不要充能", item(1, -1, 0, 0)["charge"] and not item(1, -1, 2, 0)["charge"] and item(1, -1, 2, 0)["max"] == 100 and not item(0, -1, 0, 0)["charge"])
+    r = post("set", 1, -1, 2, 0, id="JET1", amount=100); ok("不用充能的科技不能加满", "不需要充能" in r.get("error", "") and item(1, -1, 2, 0)["amount"] == 1, r)
+    before = item(5, 1, 5, 0); r = tune("repair", 5, 1, x=5, y=0); now = item(5, 1, 5, 0)
+    ok("修好当前飞船的一个科技，充能不变", r["count"] == 1 and before["damage"] == 1 and now == {**before, "damage": 0} and item(5, 1, 7, 0)["damage"] == 1, r)
+    ok("修好其他飞船的科技", tune("repair", 5, 0, x=6, y=0)["count"] == 1 and item(5, 0, 6, 0)["damage"] == 0)
+    ok("修好损坏的空格子", tune("repair", 5, 0, x=4, y=0)["count"] == 1 and [4, 0, 0] not in store(5, 0)["special"])
+    ok("整栏修复：清走占位零件，保留增压", tune("repair", 4, 1, all=1)["count"] == 2 and store(4, 1)["special"] == [[6, 0, 4]] and item(4, 1, 6, 0) is None and item(4, 1, 2, 1))
+    ok("清走其他飞船的占位零件", tune("repair", 4, 0, all=1)["count"] == 1 and store(4, 0)["special"] == [] and item(4, 0, 8, 0) is None)
+    ok("没有损坏时说明", "没有损坏" in tune("repair", 5, 0, x=6, y=0)["error"] and "没有需要修复" in tune("repair", 5, 0, all=1)["error"] and not tune("repair", 5, 0, x=99, y=0)["ok"])
+    ok("没有面板标记不能修复", http("/api/repair?choice=5&sub=1&all=1", "POST")[0] == 403)
     ok("没有面板标记的修改被拒", http("/api/set?choice=0&sub=-1&x=0&y=0&id=FUEL1&amount=1", "POST")[0] == 403)
     ok("外部域名访问被拒", http("/api/state", headers={"Host": "evil.example"})[0] == 403)
     ok("面板与物品库可访问", http("/")[0] == 200 and len(json.loads(http("/items.json")[1])) > 5000)

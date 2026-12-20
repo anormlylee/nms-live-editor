@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as t:
     subi = words("_ZNK14cGcPlayerState36GetCurrentInventorySubIndexForChoiceE16eInventoryChoice", 0x64)
     give = words("_ZN17cGcInventoryStore17GiveSlotTechBonusERK17cGcInventoryIndex", 0xA8)
     most = words("_ZNK17cGcInventoryStore14GetMaxCapacityE16eInventoryChoice10eShipClass", 0xDC)
+    make = words("_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi", 0xAC)
+    fix = words("_ZN14cGcPlayerState16RepairTechnologyE16eInventoryChoiceRK17cGcInventoryIndexbbb", 0x544)
     steam = words("_ZN19cTkUserServiceSteam6UpdateEf", 0x800)
     f.close()
     base = sym["_ZN12cGcGameState6UpdateEf"]
@@ -43,6 +45,7 @@ with tempfile.TemporaryDirectory() as t:
     lost += [k for k, v in {"载具句柄": 0xB9400000 | 4 << 10 | 8, "场景位置": 0x91400000 | 0x258 << 10 | 8, "场景指针": 0xF9400000 | 0x7770 // 8 << 10 | 8 << 5 | 8}.items() if v not in page]
     lost += [k for k, v in {"增压列表": 0x91000000 | 0xC0 << 10 | 19 << 5, "增压类型": 0x52800000 | 4 << 5 | 8, "增压判断物品个数": 0xB9400000 | 0x23 << 10 | 19 << 5 | 8}.items() if v not in give]
     lost += [k for k, v in {"容量": 0x79C00000 | 0x42 << 10 | 19 << 5 | 8, "等级": 0xB9800000 | 0x40 << 10 | 19 << 5 | 9}.items() if v not in most]
+    lost += ([] if 0x39400000 | 0x2C6 << 10 | 20 << 5 | 9 in make else ["充能开关"]) + ([] if 0xB9000000 | 7 << 10 | 31 in fix else ["损坏程度"])
     stubs = subprocess.run(["otool", "-Iv", thin], capture_output=True, text=True).stdout
     stub = {int(l.split()[0], 16) - 0x100000000 for l in stubs.splitlines() if l.startswith("0x") and l.endswith("_SteamAPI_RunCallbacks")}
     sb = sym["_ZN19cTkUserServiceSteam6UpdateEf"]

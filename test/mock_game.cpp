@@ -17,7 +17,7 @@ template <int N, class T> struct cTkFixedString { T s[N]; };
 struct cGcInventoryHandle { void *store; int choice, sub; };
 struct cGcInventoryIndex { int x, y; };
 struct cGcInventoryElement { char id[16]; int x, y, amount; float damage; int max, type; char a, inst, pad[6]; };
-struct cGcTechnology { const char *id; int charge, choice; };
+struct cGcTechnology { const char *id; int charge, choice; char gap[0x2C6 - 16]; bool chargeable; };
 struct Special { int x, y, t; };
 struct Vec { uint32_t cap, size; void *p; };
 struct alignas(8) cGcInventoryStore {
@@ -31,7 +31,7 @@ struct alignas(8) cGcInventoryStore {
     X static bool CanInventoryStoreTechnology(eInventoryChoice, cGcTechnology const &, eShipClass);
 };
 static_assert(sizeof(cGcInventoryStore) == 0x240, "");
-static cGcTechnology kTech[] = {{"LAUNCHER", 200, 5}, {"PROTECT", 100, 1}, {"SCAN1", 0, 1}, {"LASER", 200, 3}, {"BOLT", 100, 3}, {"VEHICLE_GUN", 100, 11}, {"SUBFUEL", 100, 11}, {"TRUCK_BODY02", 0, 11}};
+static cGcTechnology kTech[] = {{"LAUNCHER", 200, 5}, {"PROTECT", 100, 1}, {"SCAN1", 0, 1}, {"JET1", 100, 1}, {"SHIPSLOT_DMG1", 100, 5}, {"LASER", 200, 3}, {"BOLT", 100, 3}, {"VEHICLE_GUN", 100, 11}, {"SUBFUEL", 100, 11}, {"TRUCK_BODY02", 0, 11}};
 static cGcInventoryStore S[22][12], T[3];   // T 是多用途工具收藏列表，手上这把的最新数据在 S[3]
 static cGcInventoryStore *pick(int c, int sub) { return &S[c][(c >= 4 && c <= 6) ? (sub < 0 ? 1 : sub) : (c == 10 || c == 11) ? (sub < 0 ? 2 : sub) : 0]; }
 static cGcInventoryStore *pick(cGcInventoryHandle const &h) { return h.store ? static_cast<cGcInventoryStore *>(h.store) : pick(h.choice, h.sub); }
@@ -112,9 +112,15 @@ struct cGcPlayerShipOwnership { X bool HasValidShip(int) const; X eShipClass Get
 bool cGcPlayerShipOwnership::HasValidShip(int i) const { return i < 2; }
 eShipClass cGcPlayerShipOwnership::GetPlayerShipClass(int) const { return static_cast<eShipClass>(2); }
 void cGcPlayerShipOwnership::GetPlayerShipName(cTkFixedString<127, char> &o, int i) const { strcpy(o.s, i ? "晨\"星" : "远行者"); }
-struct cGcPlayerState { X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
+struct cGcPlayerState { X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
 cGcPlayerShipOwnership *cGcPlayerState::GetPlayerShipOwnership() { return reinterpret_cast<cGcPlayerShipOwnership *>(gs); }
 void cGcPlayerState::Update(float) {}
+bool cGcPlayerState::RepairTechnology(eInventoryChoice c, cGcInventoryIndex const &i, bool free, bool, bool kit) {   // 只认当前装备，与真实游戏一致
+    if (this != reinterpret_cast<cGcPlayerState *>(gs + 0xAAD0) || !free || kit) return false;
+    auto *s = pick(c, -1); auto *e = find(s, i.x, i.y); if (!e) return false;
+    e->damage = 0; auto *p = static_cast<Special *>(s->sp.p);
+    for (uint32_t k = 0; k < s->sp.size; k++) if (p[k].x == i.x && p[k].y == i.y && p[k].t == 3) { reinterpret_cast<cGcPlayerInventory *>(gs)->RemoveFromInventory({nullptr, c, -1}, *e); return true; }
+    return true; }
 int cGcPlayerState::GetCurrentInventorySubIndexForChoice(eInventoryChoice) const { return 1; }
 bool cGcPlayerState::IsInventoryFull(eInventoryChoice) { return false; }
 struct cTkUserServiceSteam { int n; X void Update(float); };
@@ -137,6 +143,11 @@ int main(int argc, char **argv) {
     put(0, -1, "FUEL1", 0, 0, 250, 9999, 0); put(0, -1, "CASING", 1, 0, 3, 10, 2); put(1, -1, "PROTECT", 0, 0, 40, 100, 1); put(1, -1, "SCAN1", 1, 0, -1, 0, 1);
     put(4, 0, "LAND1", 0, 0, 77, 9999, 0); put(5, 0, "LAUNCHER", 0, 0, 10, 200, 1); put(4, 1, "OXYGEN", 2, 1, 5, 9999, 0); put(7, -1, "ANTIMATTER", 0, 0, 2, 10, 2);
     put(3, -1, "LASER", 0, 0, 90, 200, 1); put(10, 2, "FUEL1", 0, 0, 8, 9999, 0); put(15, -1, "LAND1", 1, 0, 33, 9999, 0);
+    for (auto &t : kTech) t.chargeable = t.charge > 0 && strcmp(t.id, "JET1");
+    put(1, -1, "JET1", 2, 0, 1, 100, 1);   // 有数量和上限，但不需要充能
+    auto hurt = [](int c, int s, const char *id, int x) { put(c, s, id, x, 0, 5, 200, 1); find(pick(c, s), x, 0)->damage = 1; };
+    hurt(5, 1, "LAUNCHER", 5); hurt(5, 0, "LAUNCHER", 6); hurt(4, 1, "SHIPSLOT_DMG1", 6); hurt(4, 0, "SHIPSLOT_DMG1", 8); hurt(5, 1, "LAUNCHER", 7);
+    static Special b1[] = {{6, 0, 3}, {7, 0, 0}, {6, 0, 4}}, b0[] = {{8, 0, 3}}; S[4][1].sp = {3, 3, b1}; S[4][0].sp = {1, 1, b0};
     T[0].Add({"LASER", 0, 0, 11, 0, 200, 1}); T[1].Add({"LASER", 0, 0, 1, 0, 200, 1});   // T[1] 是手上这把的旧副本
     cTkUserServiceSteam u{}; volatile int junk = 0;
     for (;;) { u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
