@@ -1,0 +1,550 @@
+// 修改模块：随游戏启动加载，在游戏每帧更新时执行读写，并在本机开一个网页面板。
+// 所有改动都调用游戏自己的函数完成，不直接改写背包内存。
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#define API __attribute__((visibility("default")))
+extern "C" void SteamAPI_RunCallbacks() __attribute__((weak_import));
+
+// ---------------------------------------------------------------- 日志
+static void say(const char *fmt, ...) {
+    static std::mutex m;
+    std::lock_guard<std::mutex> g(m);
+    static FILE *f = [] {
+        const char *p = getenv("NMS_LIVE_LOG");
+        std::string d = p ? p : std::string(getenv("HOME") ?: "") + "/Library/Logs/nms-live-editor.log";
+        return fopen(d.c_str(), "a");
+    }();
+    if (!f) return;
+    time_t t = time(nullptr);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    fprintf(f, "%02d:%02d:%02d [模块] ", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fflush(f);
+}
+
+// ---------------------------------------------------------------- 游戏数据布局（苹果芯片版）
+struct Handle { void *store; int32_t choice, sub; };
+struct Element {
+    char id[16];
+    int32_t x, y, amount;
+    float damage;
+    int32_t max, type;       // 类型：0 原料，1 科技，2 产品
+    uint8_t autoAdded, installed, pad[6];
+};
+static_assert(sizeof(Handle) == 16 && sizeof(Element) == 48, "布局不符");
+struct Special { int32_t x, y, type; };
+struct Vec { uint32_t cap, size; void *ptr; };
+
+struct Store {
+    char *p;
+    template <class T> T &at(int o) const { return *reinterpret_cast<T *>(p + o); }
+    int width() const { return at<int16_t>(0x80); }
+    int height() const { return at<int16_t>(0x82); }
+    int capacity() const { return at<int16_t>(0x84); }
+    const Vec &items() const { return at<Vec>(0x88); }
+    const Vec &specials() const { return at<Vec>(0xC0); }
+    int grade() const { return at<int32_t>(0x100); }
+    bool valid(int x, int y) const { return at<uint64_t>(y * 8) >> x & 1; }
+    bool sane() const {
+        return width() > 0 && width() <= 16 && height() > 0 && height() <= 16 && items().size <= 256 &&
+               specials().size <= 256 && (!items().size || items().ptr) && (!specials().size || specials().ptr);
+    }
+    Element *find(int x, int y) const {
+        auto *e = static_cast<Element *>(items().ptr);
+        for (uint32_t i = 0; i < items().size; i++)
+            if (e[i].x == x && e[i].y == y) return e + i;
+        return nullptr;
+    }
+};
+
+static struct {
+    void *app;
+    char *(*gameState)(void *);
+    void *(*reality)(void *);
+    char *(*store)(void *, int, int);
+    int (*setElement)(void *, const Handle *, const Element *);
+    int (*removeElement)(void *, const Handle *, const Element *);
+    int (*slotMax)(void *, const Element *);
+    Element (*createTech)(const void *, int);
+    bool (*canStoreTech)(int, const void *, int);
+    const void *(*product)(void *, const char *);
+    const void *(*substance)(void *, const char *);
+    const void *(*technology)(void *, const char *, bool);
+    void *(*shipOwnership)();
+    bool (*hasShip)(void *, int);
+    int (*shipClass)(void *, int);
+    void (*shipName)(void *, char *, int);
+    char *steamUpdate;       // 每帧更新所在的函数
+} G;
+static const int kAnyShipClass = 12;
+static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8;
+static std::string gProblem;   // 非空表示与当前游戏版本不兼容，停用读写
+static std::atomic<uint64_t> gFrames{0}, gThread{0}, gThreadChanges{0};
+
+// ---------------------------------------------------------------- 兼容性自检
+static bool contains(const void *fn, int words, uint32_t want) {
+    auto *w = static_cast<const uint32_t *>(fn);
+    for (int i = 0; i < words; i++)
+        if (w[i] == want) return true;
+    return false;
+}
+
+static void resolve() {
+    std::string missing;
+    auto get = [&](auto &out, const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) missing += std::string(missing.empty() ? "" : "、") + name;
+        out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
+        return p;
+    };
+    void *gsUpdate, *psUpdate, *isFull, *add;
+    get(G.app, "gApplication");
+    get(G.gameState, "_ZN14cGcApplication12GetGameStateEv");
+    get(G.reality, "_ZN14cGcApplication17GetRealityManagerEv");
+    get(G.store, "_ZNK18cGcPlayerInventory27GetInventoryStoreFromChoiceE16eInventoryChoicei");
+    get(G.setElement, "_ZN18cGcPlayerInventory19SetInventoryElementERK18cGcInventoryHandleRK19cGcInventoryElement");
+    get(G.removeElement, "_ZN18cGcPlayerInventory19RemoveFromInventoryERK18cGcInventoryHandleRK19cGcInventoryElement");
+    get(G.slotMax, "_ZNK17cGcInventoryStore17GetSlotMaxStorageERK19cGcInventoryElement");
+    get(G.createTech, "_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi");
+    get(G.canStoreTech, "_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass");
+    get(G.product, "_ZNK17cGcRealityManager17LookupProductByIDERK4TkIDILm128EE");
+    get(G.substance, "_ZNK17cGcRealityManager19LookupSubstanceByIDERK4TkIDILm128EE");
+    get(G.technology, "_ZNK17cGcRealityManager20LookupTechnologyByIDERK4TkIDILm128EEb");
+    get(G.shipOwnership, "_ZN14cGcPlayerState22GetPlayerShipOwnershipEv");
+    get(G.hasShip, "_ZNK22cGcPlayerShipOwnership12HasValidShipEi");
+    get(G.shipClass, "_ZNK22cGcPlayerShipOwnership18GetPlayerShipClassEi");
+    get(G.shipName, "_ZNK22cGcPlayerShipOwnership17GetPlayerShipNameER14cTkFixedStringILi127EcEi");
+    get(G.steamUpdate, "_ZN19cTkUserServiceSteam6UpdateEf");
+    get(gsUpdate, "_ZN12cGcGameState6UpdateEf");
+    get(psUpdate, "_ZN14cGcPlayerState6UpdateEf");
+    get(isFull, "_ZN14cGcPlayerState15IsInventoryFullE16eInventoryChoice");
+    get(add, "_ZN17cGcInventoryStore3AddERK19cGcInventoryElement");
+    if (!missing.empty()) { gProblem = "游戏里找不到这些函数：" + missing; return; }
+    if (getenv("NMS_LIVE_MOCK")) return;   // 模拟游戏没有真实指令可核对
+
+    // 从游戏指令里现取两个偏移，游戏更新后若只是位置移动可自动适应
+    gPlayerOffset = gInventoryOffset = -1;
+    auto *w = static_cast<const uint32_t *>(gsUpdate);
+    for (int i = 2; i < 0x700 / 4; i++) {
+        if (w[i] >> 26 != 0x25) continue;                                        // bl
+        int32_t d = static_cast<int32_t>(w[i] << 6) >> 6;
+        if (w + i + d != psUpdate) continue;
+        for (int k = i - 4; k < i; k++)
+            if (k >= 0 && (w[k] & 0xFFE0001F) == 0x52800008) gPlayerOffset = w[k] >> 5 & 0xFFFF;  // mov w8, #偏移
+        break;
+    }
+    w = static_cast<const uint32_t *>(isFull);
+    for (int i = 0; i < 10 && gInventoryOffset < 0; i++)
+        if ((w[i] & 0xFFC003FF) == 0x91000000) gInventoryOffset = w[i] >> 10 & 0xFFF;             // add x0, x0, #偏移
+    if (gPlayerOffset < 0 || gInventoryOffset < 0) { gProblem = "玩家数据的位置对不上"; return; }
+
+    // 栏位结构：宽、高、物品个数、物品列表、单件大小，任何一项不符就停用
+    if (!contains(add, 0x2D4 / 4, 0x79C00000 | 0x80 / 2 << 10 | 19 << 5 | 9) ||
+        !contains(add, 0x2D4 / 4, 0x79C00000 | 0x82 / 2 << 10 | 19 << 5 | 10) ||
+        !contains(add, 0x2D4 / 4, 0xB9400000 | 0x8C / 4 << 10 | 19 << 5 | 8) ||
+        !contains(add, 0x2D4 / 4, 0xF9400000 | 0x90 / 8 << 10 | 19 << 5 | 9) ||
+        !contains(reinterpret_cast<void *>(G.setElement), 0x164 / 4, 0x91000000 | 0x30 << 10 | 23 << 5 | 23))
+        gProblem = "栏位数据结构已变化";
+}
+
+// ---------------------------------------------------------------- 在游戏线程里执行的任务
+struct Job {
+    std::function<std::string()> fn;
+    std::string out;
+    bool done = false, cancelled = false;
+};
+static std::mutex gJobLock;
+static std::condition_variable gJobDone;
+static std::deque<std::shared_ptr<Job>> gJobs;
+static std::atomic<int> gPending{0};
+
+static bool runOnGame(std::function<std::string()> fn, std::string &out) {
+    auto j = std::make_shared<Job>();
+    j->fn = std::move(fn);
+    std::unique_lock<std::mutex> l(gJobLock);
+    gJobs.push_back(j);
+    gPending++;
+    if (!gJobDone.wait_for(l, std::chrono::seconds(4), [&] { return j->done; })) {
+        j->cancelled = true;
+        return false;
+    }
+    out = std::move(j->out);
+    return true;
+}
+
+static void pump() {
+    if (!gPending.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> l(gJobLock);   // 执行期间持锁，超时的任务不会再被执行
+    while (!gJobs.empty()) {
+        auto j = gJobs.front();
+        gJobs.pop_front();
+        gPending--;
+        if (j->cancelled) continue;
+        j->out = j->fn();
+        j->done = true;
+    }
+    gJobDone.notify_all();
+}
+
+// ---------------------------------------------------------------- 读取
+static std::string quote(const char *s, size_t n) {
+    std::string r = "\"";
+    for (size_t i = 0; i < n && s[i]; i++) {
+        unsigned char c = s[i];
+        if (c == '"' || c == '\\') { r += '\\'; r += c; }
+        else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); r += b; }
+        else r += c;
+    }
+    return r + "\"";
+}
+static std::string quote(const std::string &s) { return quote(s.data(), s.size()); }
+static std::string fail(const std::string &m) { return "{\"ok\":false,\"error\":" + quote(m) + "}"; }
+
+static char *inventory() {
+    if (!*reinterpret_cast<void **>(static_cast<char *>(G.app) + 0x38)) return nullptr;
+    return G.gameState(G.app) + gPlayerOffset + gInventoryOffset;
+}
+
+struct Kind { int choice; const char *name; bool tech; };
+static const Kind kSuit[] = {{0, "主栏位", false}, {2, "货舱", false}, {1, "科技", true}};
+static const Kind kShip[] = {{4, "主栏位", false}, {6, "货舱", false}, {5, "科技", true}};
+static const Kind kFreighter[] = {{7, "主栏位", false}, {9, "货舱", false}, {8, "科技", true}};
+
+static bool known(int choice, int sub) {
+    return (choice >= 4 && choice <= 6) ? sub >= 0 && sub < 12 : choice >= 0 && choice <= 9 && choice != 3 && sub == -1;
+}
+static bool techOnly(int c) { return c == 1 || c == 5 || c == 8; }
+
+static std::string dumpStore(Store s, const Kind &k, int sub) {
+    char b[256];
+    snprintf(b, sizeof b, "{\"choice\":%d,\"sub\":%d,\"name\":\"%s\",\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"slots\":[",
+             k.choice, sub, k.name, k.tech ? "true" : "false", s.width(), s.height(), s.capacity(), s.grade());
+    std::string r = b;
+    for (int y = 0; y < s.height(); y++)
+        for (int x = 0; x < s.width(); x++) r += s.valid(x, y) ? (r.back() == '[' ? "1" : ",1") : (r.back() == '[' ? "0" : ",0");
+    r += "],\"special\":[";
+    auto *sp = static_cast<Special *>(s.specials().ptr);
+    for (uint32_t i = 0; i < s.specials().size; i++) {
+        snprintf(b, sizeof b, "%s[%d,%d,%d]", i ? "," : "", sp[i].x, sp[i].y, sp[i].type);
+        r += b;
+    }
+    r += "],\"items\":[";
+    auto *e = static_cast<Element *>(s.items().ptr);
+    for (uint32_t i = 0; i < s.items().size; i++) {
+        snprintf(b, sizeof b, ",\"x\":%d,\"y\":%d,\"amount\":%d,\"max\":%d,\"type\":%d,\"damage\":%.3f,\"installed\":%s}",
+                 e[i].x, e[i].y, e[i].amount, e[i].max, e[i].type, e[i].damage == e[i].damage ? e[i].damage : 0.f,
+                 e[i].installed ? "true" : "false");
+        r += (i ? ",{\"id\":" : "{\"id\":") + quote(e[i].id, 16) + b;
+    }
+    return r + "]}";
+}
+
+static std::string readState() {
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane()) return fail("玩家背包数据不正常，已停止读取");
+    if (suit.width() < 2) return fail("还没有进入存档");
+    std::string r = "{\"ok\":true,\"groups\":[";
+    auto group = [&](const char *key, const std::string &name, const Kind (&ks)[3], int sub, bool current) {
+        std::string stores;
+        for (auto &k : ks) {
+            Store s{G.store(inv, k.choice, sub)};
+            if (!s.p || !s.sane() || (s.width() < 2 && !s.items().size)) continue;
+            stores += (stores.empty() ? "" : ",") + dumpStore(s, k, sub);
+        }
+        if (stores.empty()) return;
+        if (r.back() != '[') r += ",";
+        r += std::string("{\"key\":\"") + key + "\",\"name\":" + quote(name) + ",\"current\":" + (current ? "true" : "false") +
+             ",\"stores\":[" + stores + "]}";
+    };
+    group("suit", "外骨骼背包", kSuit, -1, true);
+    void *own = G.shipOwnership();
+    char *now = G.store(inv, 4, -1);   // 传 -1 时游戏返回当前使用的飞船
+    for (int i = 0; i < 12; i++) {
+        if (!G.hasShip(own, i)) continue;
+        char nm[256] = {0};
+        G.shipName(own, nm, i);
+        nm[126] = 0;
+        char key[16];
+        snprintf(key, sizeof key, "ship%d", i);
+        group(key, nm[0] ? nm : "飞船 " + std::to_string(i + 1), kShip, i, G.store(inv, 4, i) == now);
+    }
+    group("freighter", "货船", kFreighter, -1, true);
+    return r + "]}";
+}
+
+// ---------------------------------------------------------------- 修改
+typedef std::map<std::string, std::string> Args;
+static bool num(const Args &a, const char *k, int &v) {
+    auto i = a.find(k);
+    if (i == a.end() || i->second.empty()) return false;
+    char *end;
+    long n = strtol(i->second.c_str(), &end, 10);
+    if (*end || n < INT32_MIN || n > INT32_MAX) return false;
+    v = static_cast<int>(n);
+    return true;
+}
+
+static std::string edit(const Args &a, bool removing) {
+    int choice, sub, x, y;
+    if (!num(a, "choice", choice) || !num(a, "sub", sub) || !num(a, "x", x) || !num(a, "y", y) || !known(choice, sub))
+        return fail("栏位参数不对");
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
+    if (choice >= 4 && choice <= 6 && !G.hasShip(G.shipOwnership(), sub)) return fail("这个飞船位没有飞船");
+    Store s{G.store(inv, choice, sub)};
+    if (!s.p || !s.sane()) return fail("栏位数据不正常，没有修改");
+    if (x < 0 || y < 0 || x >= s.width() || y >= s.height() || !s.valid(x, y)) return fail("这个格子还没解锁");
+
+    Handle h{nullptr, choice, sub};
+    Element *cur = s.find(x, y), old{};
+    if (cur) old = *cur;
+    // 面板提交时带上它看到的旧编号；中途在游戏里挪动过物品就拒绝，避免改错
+    auto seen = a.find("seen");
+    std::string curId = cur ? std::string(old.id, strnlen(old.id, 16)) : "";
+    if (seen != a.end() && seen->second != curId) return fail("格子里的物品已经变了，请看最新画面再改");
+
+    if (removing) {
+        if (!cur) return fail("格子本来就是空的");
+        G.removeElement(inv, &h, &old);
+        if (s.find(x, y)) return fail("游戏没有移除这件物品");
+        say("移除 栏位%d/%d (%d,%d) %s x%d", choice, sub, x, y, curId.c_str(), old.amount);
+        return "{\"ok\":true}";
+    }
+
+    auto idIt = a.find("id");
+    if (idIt == a.end() || idIt->second.empty() || idIt->second.size() > 15) return fail("物品编号不对");
+    int amount = 0;
+    bool hasAmount = num(a, "amount", amount);
+    Element e{};
+    if (cur && curId == idIt->second) {
+        if (old.type == 1 && old.max <= 0) return fail("这个科技不需要充能，没有数量可改");
+        if (!hasAmount || amount < (old.type == 1 ? 0 : 1)) return fail("数量不对");
+        e = old;
+        int cap = old.type == 1 ? old.max : G.slotMax(s.p, &old);
+        e.amount = cap > 0 && amount > cap ? cap : amount;
+    } else {
+        char id[16] = {0};
+        memcpy(id, idIt->second.data(), idIt->second.size());
+        void *rm = G.reality(G.app);
+        if (G.substance(rm, id) || G.product(rm, id)) {
+            if (techOnly(choice)) return fail("科技栏只能放科技，请换到主栏位或货舱");
+            if (!hasAmount || amount < 1) return fail("数量不对");
+            memcpy(e.id, id, 16);
+            e.type = G.substance(rm, id) ? 0 : 2;
+            e.x = x; e.y = y;
+            e.installed = 1;
+            e.max = G.slotMax(s.p, &e);
+            if (e.max <= 0) return fail("游戏不允许这件物品堆叠在这里");
+            e.amount = amount > e.max ? e.max : amount;
+        } else if (const void *t = G.technology(rm, id, false)) {
+            int cls = choice >= 4 && choice <= 6 ? G.shipClass(G.shipOwnership(), sub) : kAnyShipClass;
+            if (!G.canStoreTech(choice, t, cls)) return fail("这个科技不能装在这里");
+            e = G.createTech(t, -1);
+            if (e.max > 0) e.amount = e.max;
+            e.x = x; e.y = y;
+            e.damage = 0;
+            e.installed = 1;
+        } else {
+            return fail("当前游戏版本里没有这个物品编号");
+        }
+        if (cur) {
+            G.removeElement(inv, &h, &old);
+            if (s.find(x, y)) return fail("游戏没有移除原来的物品");
+        }
+    }
+    G.setElement(inv, &h, &e);
+    Element *now = s.find(x, y);
+    if (!now || memcmp(now->id, e.id, 16)) {
+        if (cur && !now) G.setElement(inv, &h, &old);   // 放不进去就把原物品放回
+        return fail(cur && s.find(x, y) ? "游戏拒绝放入，已恢复原物品" : "游戏拒绝放入这个格子");
+    }
+    say("修改 栏位%d/%d (%d,%d) %s x%d -> %.16s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, now->id, now->amount);
+    return "{\"ok\":true,\"amount\":" + std::to_string(now->amount) + "}";
+}
+
+// ---------------------------------------------------------------- 本机网页服务
+static int gPort = 17777;
+
+static std::string status() {
+    char b[512];
+    snprintf(b, sizeof b, "{\"ok\":%s,\"frames\":%llu,\"thread\":%llu,\"threadChanges\":%llu,\"playerOffset\":%d,\"inventoryOffset\":%d,\"error\":",
+             gProblem.empty() ? "true" : "false", gFrames.load(), gThread.load(), gThreadChanges.load(), gPlayerOffset, gInventoryOffset);
+    return b + quote(gProblem) + "}";
+}
+
+static std::string decode(const std::string &s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+            r += static_cast<char>(strtol(s.substr(i + 1, 2).c_str(), nullptr, 16));
+            i += 2;
+        } else r += s[i] == '+' ? ' ' : s[i];
+    }
+    return r;
+}
+
+static void sendAll(int fd, const std::string &s) {
+    for (size_t o = 0; o < s.size();) {
+        ssize_t n = write(fd, s.data() + o, s.size() - o);
+        if (n <= 0) return;
+        o += n;
+    }
+}
+
+static void reply(int fd, int code, const char *type, const std::string &body) {
+    char h[320];
+    snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+             "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, type, body.size());
+    sendAll(fd, h + body);
+}
+
+static void serveFile(int fd, const char *name, const char *type) {
+    std::string p = std::string(getenv("NMS_LIVE_ROOT") ?: ".") + "/web/" + name, b;
+    FILE *f = fopen(p.c_str(), "rb");
+    if (!f) return reply(fd, 404, "text/plain", "缺少文件 " + p);
+    char buf[65536];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) b.append(buf, n);
+    fclose(f);
+    reply(fd, 200, type, b);
+}
+
+static void handle(int fd) {
+    std::string req;
+    char buf[4096];
+    while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n <= 0) return;
+        req.append(buf, n);
+    }
+    size_t a = req.find(' '), b = req.find(' ', a + 1);
+    if (a == std::string::npos || b == std::string::npos) return;
+    std::string method = req.substr(0, a), url = req.substr(a + 1, b - a - 1), head = req;
+    for (auto &c : head) c = tolower(c);
+    // 只接受本机网页自己发来的请求，别的网站没法借浏览器来改背包
+    std::string port = std::to_string(gPort);
+    if (head.find("\r\nhost: 127.0.0.1:" + port + "\r\n") == std::string::npos &&
+        head.find("\r\nhost: localhost:" + port + "\r\n") == std::string::npos)
+        return reply(fd, 403, "text/plain", "只允许本机访问");
+    std::string path = url.substr(0, url.find('?'));
+    Args args;
+    for (size_t i = url.find('?'); i != std::string::npos && i + 1 < url.size();) {
+        size_t e = url.find('&', i + 1);
+        std::string kv = url.substr(i + 1, e == std::string::npos ? e : e - i - 1);
+        size_t q = kv.find('=');
+        if (q != std::string::npos) args[decode(kv.substr(0, q))] = decode(kv.substr(q + 1));
+        i = e;
+    }
+    const char *json = "application/json";
+    if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
+    if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
+    if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
+    bool set = path == "/api/set", del = path == "/api/remove", state = path == "/api/state";
+    if (!(method == "GET" && state) && !(method == "POST" && (set || del))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!state && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
+    if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
+    std::string out;
+    if (!runOnGame([=] { return state ? readState() : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    reply(fd, 200, json, out);
+}
+
+static void serve() {
+    pthread_setname_np("nms-live-editor");
+    if (const char *p = getenv("NMS_LIVE_PORT")) gPort = atoi(p);
+    int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    sockaddr_in ad{};
+    ad.sin_family = AF_INET;
+    ad.sin_port = htons(gPort);
+    ad.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(s, reinterpret_cast<sockaddr *>(&ad), sizeof ad) || listen(s, 16)) {
+        say("端口 %d 打不开：%s", gPort, strerror(errno));
+        close(s);
+        return;
+    }
+    say("面板地址 http://127.0.0.1:%d", gPort);
+    for (;;) {
+        int c = accept(s, nullptr, nullptr);
+        if (c < 0) { usleep(50000); continue; }
+        timeval tv{5, 0};
+        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        std::thread([c] { handle(c); close(c); }).detach();
+    }
+}
+
+// ---------------------------------------------------------------- 接入游戏每帧更新
+static bool gActive = false;
+
+static void onFrame() {
+    uint64_t t = 0;
+    pthread_threadid_np(nullptr, &t);
+    if (gThread.exchange(t) != t && gFrames) gThreadChanges++;
+    if (gFrames++ == 0) {
+        resolve();
+        say("已接入游戏，主线程=%d，玩家偏移=0x%x，背包偏移=0x%x，%s", pthread_main_np(), gPlayerOffset, gInventoryOffset,
+            gProblem.empty() ? "自检通过" : ("自检未通过：" + gProblem).c_str());
+        std::thread(serve).detach();
+    }
+    pump();
+}
+
+static void my_RunCallbacks() {
+    // 崩溃处理也会调用这个接口，所以只认每帧更新函数发起的调用
+    char *ret = static_cast<char *>(__builtin_return_address(0));
+    SteamAPI_RunCallbacks();
+    if (!gActive) return;
+    static std::atomic<char *> frameCall{nullptr};   // 核实过一次后，只认这一个精确的调用点
+    char *known = frameCall.load(std::memory_order_relaxed);
+    if (!known && ret > G.steamUpdate && ret < G.steamUpdate + 0x1000) {
+        Dl_info i;
+        if (dladdr(ret, &i) && i.dli_saddr == G.steamUpdate) frameCall = known = ret;
+    }
+    if (ret == known) onFrame();
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *to, *from; } gInterpose = {
+    reinterpret_cast<const void *>(my_RunCallbacks), reinterpret_cast<const void *>(SteamAPI_RunCallbacks)};
+
+__attribute__((constructor)) static void start() {
+    char p[4096];
+    uint32_t n = sizeof p;
+    if (_NSGetExecutablePath(p, &n)) return;
+    const char *b = strrchr(p, '/');
+    if (!b || strcmp(b + 1, "No Man's Sky")) return;   // 游戏派生的其他进程里不做任何事
+    G.steamUpdate = static_cast<char *>(dlsym(RTLD_DEFAULT, "_ZN19cTkUserServiceSteam6UpdateEf"));
+    gActive = G.steamUpdate != nullptr;
+    say("模块已加载，进程 %d%s", getpid(), G.steamUpdate ? "" : "，但找不到每帧更新函数，不会工作");
+}

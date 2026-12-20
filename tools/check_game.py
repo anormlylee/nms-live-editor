@@ -1,0 +1,44 @@
+"""游戏更新后先跑这个：不启动游戏，只读核对程序里的函数名和数据位置是否仍与模块匹配。"""
+import array, bisect, os, re, subprocess, sys, tempfile
+
+APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+names = set(re.findall(r'"(_Z\w+|gApplication)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+with tempfile.TemporaryDirectory() as t:
+    thin = t + "/nms"
+    subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
+    sym, every = {}, []
+    for l in subprocess.run(["dyld_info", "-exports", thin], capture_output=True, text=True).stdout.splitlines():
+        m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
+        if m:
+            every.append(int(m[1], 16))
+            if m[2] in names: sym[m[2]] = int(m[1], 16)
+    missing = names - sym.keys()
+    if missing: sys.exit("不兼容，找不到：" + "、".join(sorted(missing)))
+    f = open(thin, "rb")
+    def words(n, size): f.seek(sym[n]); return array.array("I", f.read(size))
+    upd, full = words("_ZN12cGcGameState6UpdateEf", 0x700), words("_ZN14cGcPlayerState15IsInventoryFullE16eInventoryChoice", 40)
+    add = words("_ZN17cGcInventoryStore3AddERK19cGcInventoryElement", 0x2D4)
+    setw = words("_ZN18cGcPlayerInventory19SetInventoryElementERK18cGcInventoryHandleRK19cGcInventoryElement", 0x164)
+    steam = words("_ZN19cTkUserServiceSteam6UpdateEf", 0x800)
+    f.close()
+    base = sym["_ZN12cGcGameState6UpdateEf"]
+    rel = lambda w: ((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
+    player = None
+    for i, w in enumerate(upd):
+        if w >> 26 == 0x25 and base + 4 * (i + rel(w)) == sym["_ZN14cGcPlayerState6UpdateEf"]:
+            player = next((v >> 5 & 0xFFFF for v in reversed(upd[max(0, i - 4):i]) if v & 0xFFE0001F == 0x52800008), None)
+            break
+    inv = next((w >> 10 & 0xFFF for w in full if w & 0xFFC003FF == 0x91000000), None)
+    shape = {"宽": 0x79C00000 | 0x40 << 10 | 19 << 5 | 9, "高": 0x79C00000 | 0x41 << 10 | 19 << 5 | 10,
+             "物品个数": 0xB9400000 | 0x23 << 10 | 19 << 5 | 8, "物品列表": 0xF9400000 | 0x12 << 10 | 19 << 5 | 9}
+    lost = [k for k, v in shape.items() if v not in add] + ([] if 0x91000000 | 0x30 << 10 | 23 << 5 | 23 in setw else ["单件大小"])
+    stubs = subprocess.run(["otool", "-Iv", thin], capture_output=True, text=True).stdout
+    stub = {int(l.split()[0], 16) - 0x100000000 for l in stubs.splitlines() if l.startswith("0x") and l.endswith("_SteamAPI_RunCallbacks")}
+    sb = sym["_ZN19cTkUserServiceSteam6UpdateEf"]
+    end = (sorted(every)[bisect.bisect_right(sorted(every), sb)] - sb) // 4
+    calls = [hex(4 * i) for i, w in enumerate(steam[:end]) if w >> 26 == 0x25 and sb + 4 * (i + rel(w)) in stub]
+print("玩家偏移", player and hex(player), "背包偏移", inv and hex(inv), "缺失结构", lost, "每帧调用点", calls)
+good = player is not None and inv is not None and not lost and calls
+print("兼容" if good else "不兼容，需要重新适配")
+sys.exit(not good)
