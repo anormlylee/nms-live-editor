@@ -109,6 +109,8 @@ static struct {
     int (*slotMax)(void *, const Element *);
     Element (*createTech)(const void *, int);
     bool (*canStoreTech)(int, const void *, int);
+    int (*moduleCategory)(void *, const char *);     // 升级模块装上后属于哪一类科技；装不了的物品返回 18
+    const void *(*moduleTech)(void *, const char *, uint64_t, bool, bool);   // 按随机种子把升级模块变成属性随机的科技，与游戏里安装时相同
     void (*giveBonus)(void *, const int32_t *);      // 给空格子加增压标记
     int (*maxCapacity)(const void *, int, int);      // 当前等级最多能开多少格
     void (*addSlots)(void *, int, int, bool, int);   // 从左上角起依次加开格子，需要时加大栏位
@@ -135,7 +137,7 @@ static struct {
     const char *(*vehicleName)(void *, int);
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
-static const int kAnyShipClass = 12, kChargeable = 0x2C6;   // 后者是科技资料里“需要充能”开关的位置
+static const int kAnyShipClass = 12, kChargeable = 0x2C6, kCategory = 0x194, kNoCategory = 18;   // 中间两个是科技资料里“需要充能”和“类别”的位置
 static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8, gToolOffset = 0x2AFCF0, gVehicleOffset = 0xDF160;
 static std::string gProblem;   // 非空表示与当前游戏版本不兼容，停用读写
 static std::atomic<uint64_t> gFrames{0}, gThread{0}, gThreadChanges{0};
@@ -174,6 +176,8 @@ static void resolve() {
     get(G.removeElement, "_ZN18cGcPlayerInventory19RemoveFromInventoryERK18cGcInventoryHandleRK19cGcInventoryElement");
     get(G.slotMax, "_ZNK17cGcInventoryStore17GetSlotMaxStorageERK19cGcInventoryElement");
     get(G.createTech, "_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi");
+    get(G.moduleCategory, "_ZN17cGcRealityManager35LookupDeployTechCategoryFromProductERK4TkIDILm128EE");
+    get(G.moduleTech, "_ZN17cGcRealityManager33LookupDeployTechnologyFromProductERK4TkIDILm128EE7cTkSeedb");
     get(G.canStoreTech, "_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass");
     get(G.giveBonus, "_ZN17cGcInventoryStore17GiveSlotTechBonusERK17cGcInventoryIndex");
     get(G.maxCapacity, "_ZNK17cGcInventoryStore14GetMaxCapacityE16eInventoryChoice10eShipClass");
@@ -239,6 +243,7 @@ static void resolve() {
         !contains(mc, 0xDC / 4, 0xB9800000 | 0x100 / 4 << 10 | 19 << 5 | 9))
         gProblem = "增压或扩格的数据结构已变化";
     if (!contains(reinterpret_cast<void *>(G.createTech), 0xAC / 4, 0x39400000 | kChargeable << 10 | 20 << 5 | 9) ||
+        !contains(reinterpret_cast<void *>(G.canStoreTech), 0x20 / 4, 0xB9800000 | kCategory / 4 << 10 | 1 << 5 | 21) ||
         !contains(reinterpret_cast<void *>(G.repairTech), 0x544 / 4, 0xB9000000 | 0x1C / 4 << 10 | 31))
         gProblem = "科技的数据结构已变化";
 
@@ -474,14 +479,20 @@ static std::string readState() {
 typedef std::map<std::string, std::string> Args;
 static bool num(const Args &a, const char *k, int &v);
 
-// 同一编号可能既是物品又是科技，所以按栏位类型决定先查哪一张表。返回：0 不存在，1 能放，T 是科技但不能装这里，P 是物品但不能放这里
+// 同一编号可能既是物品又是科技，所以按栏位类型决定先查哪一张表。返回：0 不存在，1 能放，T 是科技但不能装这里，P 是物品但不能放这里，M 是能装在这里的升级模块
 static char fits(void *rm, const char *id, int choice, int cls, int *type = nullptr, const void **tech = nullptr) {
     bool sub = G.substance(rm, id), item = sub || G.product(rm, id);
     const void *t = item && !techOnly(choice) ? nullptr : G.technology(rm, id, false);
     if (type) *type = t ? 1 : sub ? 0 : 2;
     if (tech) *tech = t;
     if (t && G.canStoreTech(choice, t, cls)) return '1';
-    return item ? techOnly(choice) ? 'P' : '1' : t ? 'T' : '0';
+    if (!item) return t ? 'T' : '0';
+    if (!techOnly(choice)) return '1';
+    int cat = sub ? kNoCategory : G.moduleCategory(rm, id);
+    if (cat < 0 || cat >= kNoCategory) return 'P';
+    alignas(8) char like[0x300] = {0};   // 游戏只看类别，所以不必真的生成一个科技
+    memcpy(like + kCategory, &cat, 4);
+    return G.canStoreTech(choice, like, cls) ? 'M' : 'P';
 }
 
 static std::string listFits(const Args &a, const std::vector<std::string> &ids) {
@@ -566,8 +577,15 @@ static std::string edit(const Args &a, bool removing) {
         if (ok == '0') return fail("当前游戏版本里没有这个物品编号");
         if (ok == 'P') return fail("这是物品，不是科技，请放到主栏位或货舱");
         if (ok == 'T') return fail(techOnly(choice) ? "这个科技不能装在这里" : "这是科技，请装到对应的科技栏");
-        if (type == 1) {
-            e = G.createTech(t, -1);
+        if (type == 1 || ok == 'M') {
+            for (int n = 0; n < 20; n++) {
+                uint64_t seed = static_cast<uint64_t>(arc4random()) << 32 | arc4random();
+                if (ok == 'M' && !(t = G.moduleTech(rm, id, seed, true, false))) return fail("游戏没有生成这个升级模块");
+                e = G.createTech(t, -1);
+                bool twin = false;   // 随机到同一栏里已有的那个就重来
+                for (uint32_t i = 0; i < s.items().size; i++) twin |= !memcmp(static_cast<Element *>(s.items().ptr)[i].id, e.id, 16);
+                if (ok != 'M' || !twin) break;
+            }
             if (e.max > 0) e.amount = e.max;
             e.x = x; e.y = y;
             e.damage = 0;

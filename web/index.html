@@ -51,6 +51,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 <script>
 const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
 let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,last='',busy=false,fits={}
+const level=i=>i?.[3]!=='科技模块'?'':i[2].startsWith('显著')?'，B 级':i[2].startsWith('强大')?'，A 级':i[2].startsWith('至强')?'，S 级':i[2].startsWith('被封禁')?'，违禁':i[2].endsWith('升级')?'，C 级':''
 const name=id=>(byId.get(id.split('#')[0])||[])[1]||id
 const same=(a,b)=>a&&b&&a.choice===b.choice&&a.sub===b.sub&&a.x===b.x&&a.y===b.y
 const tag=s=>`${s.choice}/${s.sub}/${state.groups.find(g=>g.stores.includes(store(s)))?.name}`
@@ -115,13 +116,13 @@ function drawSide(){
   const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=null;go.disabled=true
     if((v||s.tech)&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
     const all=v||s.tech?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&!(s.tech&&/_DMG\d+$/.test(i[0]))&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
-    const hit=all.filter(i=>i[5]==='1').sort((a,b)=>(b[1]===q.value.trim())-(a[1]===q.value.trim())||(v?a[1].length-b[1].length:0)).slice(0,s.tech?200:60)
-    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1],el('small',{textContent:`${s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
-    const other=v?all.filter(i=>i[5]!=='1'):[],mod=s.tech?other.filter(i=>i[3]==='科技模块'):[],item=other.filter(i=>i[5]==='P'&&!mod.includes(i)),tech=other.filter(i=>i[5]==='T')
+    const hit=all.filter(i=>i[5]==='1'||i[5]==='M').sort((a,b)=>(a[5]==='M')-(b[5]==='M')||(b[1]===q.value.trim())-(a[1]===q.value.trim())||(v?a[1].length-b[1].length:0)).slice(0,s.tech?200:60)
+    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1]+level(i),el('small',{textContent:`${i[5]==='M'?'升级模块，属性随机':s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
+    const other=v?all.filter(i=>i[5]!=='1'&&i[5]!=='M'):[],mod=s.tech?other.filter(i=>i[3]==='科技模块'):[],item=other.filter(i=>i[5]==='P'&&!mod.includes(i)),tech=other.filter(i=>i[5]==='T')
     const tell=(a,t)=>a.length&&found.append(el('p',{textContent:`“${a[0][1]}”${a.length>1?`等 ${a.length} 件`:''}${t}`}))
     if(s.tech&&v&&!hit.length)found.append(el('p',{textContent:'没有能装在这里的同名科技。清空搜索可查看全部。'}))
     else if(v&&!hit.length&&!other.length)found.append(el('p',{textContent:'没有匹配的结果'}))
-    tell(mod,'是升级模块，游戏把它算作物品：先放进背包主栏位，再到游戏里安装。')
+    if(!hit.length)tell(mod,'是升级模块，但不能装在这个科技栏。')
     if(!hit.length){if(!s.tech)tell(item,'是物品，要放进主栏位或货舱。');tell(tech,s.tech?'是科技，但不能装在这个科技栏。':'是科技，要装进对应的科技栏。')}}
   q.oninput=list;if(s.tech)list()
   out.push(el('label',{},s.tech?cur?'换成别的科技':'装上科技，下面是能装在这里的':cur?'换成别的物品':'放入物品',q),found)
@@ -144,7 +145,7 @@ async function send(op,args){
   const cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
   let r;try{r=await(await fetch(`/api/${op}?${p}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;await poll(true);drawSide()
-  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
+  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
 }
 async function poll(force){
   if(busy&&!force)return

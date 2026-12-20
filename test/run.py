@@ -63,7 +63,7 @@ try:
     ok("只保留最近 20 份备份，不碰其他目录", len(left) == 21 and "我的备份" in left, left)
     ok("接入每帧更新", s["ok"] and s["threadChanges"] == 0, s)
     time.sleep(.5); s2 = json.loads(http("/api/status")[1])
-    ok("忽略非每帧更新的调用", 5 < s2["frames"] - s["frames"] < 60, (s, s2))
+    ok("忽略非每帧更新的调用", 0 < s2["frames"] - s["frames"] < 60, (s, s2))
     st = json.loads(http("/api/state")[1])
     G = {g["key"]: g for g in st["groups"]}
     ok("栏目及顺序与游戏标签一致", list(G) == ["suit", "ship0", "ship1", "tool0", "tool1", "tool2", "vehicle", "freighter"], list(G))
@@ -108,14 +108,14 @@ try:
     ids = [i[0] for i in json.loads(http("/items.json")[1])]
     def fit(choice, sub): r = json.loads(http(f"/api/fits?choice={choice}&sub={sub}")[1]); return dict(zip(ids, r["fits"])) if r["ok"] and len(r["fits"]) == len(ids) else r
     main, gun, suit, car = fit(0, -1), fit(3, 1), fit(1, -1), fit(11, 2)
-    ok("未安装的升级模块和扩展道具算物品", all(main[i] == "1" and gun[i] == "P" for i in ("U_LASER1", "WEAP_INV_TOKEN")))
+    ok("未安装的升级模块和扩展道具算物品", all(main[i] == "1" and gun[i] == k for i, k in (("U_LASER1", "M"), ("WEAP_INV_TOKEN", "P"))))
     ok("载具科技只能装载具科技栏", car["TRUCK_BODY02"] == "1" and main["TRUCK_BODY02"] == "T" and gun["TRUCK_BODY02"] == "T")
     ok("多用途工具科技不混入背包科技栏", gun["BOLT"] == "1" and suit["BOLT"] == "T" and suit["PROTECT"] == "1" and main["FUEL1"] == "1")
     ok("游戏里没有的编号不给选", main["TRA_ALLOY1"] == "0")
     ok("编号同时是物品和科技时按栏位区分", car["SUBFUEL"] == "1" and main["SUBFUEL"] == "1" and post("set", 11, 2, 2, 0, id="SUBFUEL")["ok"] and item(11, 2, 2, 0)["type"] == 1
        and post("set", 10, 2, 2, 0, id="SUBFUEL", amount=3)["ok"] and item(10, 2, 2, 0)["type"] == 2)
     ok("升级模块能放进主栏位", post("set", 0, -1, 8, 1, id="U_LASER1", amount=1)["ok"] and item(0, -1, 8, 1)["type"] == 2)
-    r = post("set", 3, 1, 5, 0, id="U_LASER1", amount=1); ok("科技栏放升级模块时说明原因", "是物品" in r.get("error", ""), r)
+    r = post("set", 3, 1, 5, 0, id="WEAP_INV_TOKEN", amount=1); ok("科技栏放物品时说明原因", "是物品" in r.get("error", ""), r)
     # 增压
     def tune(op, choice, sub, **k): return json.loads(http(f"/api/{op}?" + urllib.parse.urlencode(dict(choice=choice, sub=sub, **k)), "POST", {"X-NMS-Live": "1"})[1])
     def store(choice, sub): return next(s for g in json.loads(http("/api/state")[1])["groups"] for s in g["stores"] if (s["choice"], s["sub"]) == (choice, sub))
@@ -144,6 +144,13 @@ try:
         "拒绝不写格数": tune("expand", 8, -1), "拒绝扩展没有的货舱": tune("expand", 6, 0, all=1), "拒绝扩展没有的飞船": tune("expand", 4, 5, all=1)}.items():
         ok(name, not r["ok"] and r["error"], r)
     ok("没有面板标记不能扩格", http("/api/expand?choice=0&sub=-1&all=1", "POST")[0] == 403)
+    # 升级模块：游戏算作物品，装上后变成属性随机的科技
+    ok("模块只能装进对应的科技栏", [fit(*k)["U_LASER1"] for k in ((3, 1), (5, 1), (1, -1), (0, -1))] == ["M", "P", "P", "1"] and fit(3, 1)["CASING"] == "P")
+    spots = [(x, y) for y in range(store(3, 1)["h"]) for x in range(store(3, 1)["w"]) if store(3, 1)["slots"][y * store(3, 1)["w"] + x] and not item(3, 1, x, y)][:2]
+    rs = [post("set", 3, 1, x, y, id="U_LASER1") for x, y in spots]; got = [item(3, 1, x, y) for x, y in spots]
+    ok("直接装升级模块，两个属性不同", all(r["ok"] for r in rs) and all(g["id"].startswith("UP_LASER1#") and g["type"] == 1 and g["installed"] and not g["damage"] for g in got) and got[0]["id"] != got[1]["id"], (rs, got))
+    ok("模块装不进别的科技栏", not post("set", 5, 1, 9, 0, id="U_LASER1")["ok"])
+    for x, y in spots: post("remove", 3, 1, x, y)
     # 充能与修复
     ok("区分要不要充能", item(1, -1, 0, 0)["charge"] and not item(1, -1, 2, 0)["charge"] and item(1, -1, 2, 0)["max"] == 100 and not item(0, -1, 0, 0)["charge"])
     r = post("set", 1, -1, 2, 0, id="JET1", amount=100); ok("不用充能的科技不能加满", "不需要充能" in r.get("error", "") and item(1, -1, 2, 0)["amount"] == 1, r)

@@ -17,7 +17,8 @@ template <int N, class T> struct cTkFixedString { T s[N]; };
 struct cGcInventoryHandle { void *store; int choice, sub; };
 struct cGcInventoryIndex { int x, y; };
 struct cGcInventoryElement { char id[16]; int x, y, amount; float damage; int max, type; char a, inst, pad[6]; };
-struct cGcTechnology { const char *id; int charge, choice; char gap[0x2C6 - 16]; bool chargeable; };
+struct cGcTechnology { const char *id; int charge, choice; char gap[0x194 - 16]; int category; char gap2[0x2C6 - 0x198]; bool chargeable; };
+struct cTkSeed { unsigned long long v; bool ok; };
 struct Special { int x, y, t; };
 struct Vec { uint32_t cap, size; void *p; };
 struct alignas(8) cGcInventoryStore {
@@ -39,7 +40,7 @@ int cGcInventoryStore::Add(cGcInventoryElement const &e) { static_cast<cGcInvent
 int cGcInventoryStore::GetSlotMaxStorage(cGcInventoryElement const &e) const { return e.type == 1 ? e.max : e.type ? 10 : 9999; }
 cGcInventoryElement cGcInventoryStore::CreateTechElement(cGcTechnology const &t, int n) {
     cGcInventoryElement e{}; strcpy(e.id, t.id); e.amount = n; e.max = t.charge; e.type = 1; return e; }
-bool cGcInventoryStore::CanInventoryStoreTechnology(eInventoryChoice c, cGcTechnology const &t, eShipClass) { return c == t.choice; }
+bool cGcInventoryStore::CanInventoryStoreTechnology(eInventoryChoice c, cGcTechnology const &t, eShipClass) { return c == t.category; }
 void cGcInventoryStore::GiveSlotTechBonus(cGcInventoryIndex const &i) {   // 与真实游戏一样，只接受已开的、没有物品也没有损坏的格子
     if (i.x >= w || i.y >= h || !(bits[i.y * 1] >> i.x & 1)) return;
     auto *e = static_cast<cGcInventoryElement *>(items.p); for (uint32_t k = 0; k < items.size; k++) if (e[k].x == i.x && e[k].y == i.y) return;
@@ -79,11 +80,18 @@ struct cGcRealityManager {
     X const void *LookupProductByID(TkID<128> const &) const;
     X const void *LookupSubstanceByID(TkID<128> const &) const;
     X const void *LookupTechnologyByID(TkID<128> const &, bool) const;
+    X int LookupDeployTechCategoryFromProduct(TkID<128> const &);
+    X const void *LookupDeployTechnologyFromProduct(TkID<128> const &, cTkSeed, bool);
 };
 static bool in(const char *s, std::vector<const char *> v) { for (auto *i : v) if (!strcmp(i, s)) return true; return false; }
 const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT", "U_LASER1", "WEAP_INV_TOKEN", "SUBFUEL"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupSubstanceByID(TkID<128> const &i) const { return in(i.s, {"FUEL1", "LAND1", "OXYGEN"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupTechnologyByID(TkID<128> const &i, bool) const { for (auto &t : kTech) if (!strcmp(t.id, i.s)) return &t; return nullptr; }
+int cGcRealityManager::LookupDeployTechCategoryFromProduct(TkID<128> const &i) { return strcmp(i.s, "U_LASER1") ? 18 : 3; }
+const void *cGcRealityManager::LookupDeployTechnologyFromProduct(TkID<128> const &i, cTkSeed s, bool b) {
+    if (!s.ok || b || strcmp(i.s, "U_LASER1")) return nullptr;
+    static int n = 0; auto *id = static_cast<char *>(malloc(16)); snprintf(id, 16, "UP_LASER1#%05llu", n++ < 2 ? 7 : s.v % 99999 + 1);   // 头两次故意给同一个
+    auto *t = new cGcTechnology{id, 100, 3}; t->category = 3; return t; }
 static char gs[0x300000], sim[0x260000];
 struct cGcSimulation;
 struct cGcFrontendManager { X bool IsInventoryPageValidToAccess(eFrontendPage) const; };
@@ -143,7 +151,7 @@ int main(int argc, char **argv) {
     put(0, -1, "FUEL1", 0, 0, 250, 9999, 0); put(0, -1, "CASING", 1, 0, 3, 10, 2); put(1, -1, "PROTECT", 0, 0, 40, 100, 1); put(1, -1, "SCAN1", 1, 0, -1, 0, 1);
     put(4, 0, "LAND1", 0, 0, 77, 9999, 0); put(5, 0, "LAUNCHER", 0, 0, 10, 200, 1); put(4, 1, "OXYGEN", 2, 1, 5, 9999, 0); put(7, -1, "ANTIMATTER", 0, 0, 2, 10, 2);
     put(3, -1, "LASER", 0, 0, 90, 200, 1); put(10, 2, "FUEL1", 0, 0, 8, 9999, 0); put(15, -1, "LAND1", 1, 0, 33, 9999, 0);
-    for (auto &t : kTech) t.chargeable = t.charge > 0 && strcmp(t.id, "JET1");
+    for (auto &t : kTech) t.category = t.choice, t.chargeable = t.charge > 0 && strcmp(t.id, "JET1");
     put(1, -1, "JET1", 2, 0, 1, 100, 1);   // 有数量和上限，但不需要充能
     auto hurt = [](int c, int s, const char *id, int x) { put(c, s, id, x, 0, 5, 200, 1); find(pick(c, s), x, 0)->damage = 1; };
     hurt(5, 1, "LAUNCHER", 5); hurt(5, 0, "LAUNCHER", 6); hurt(4, 1, "SHIPSLOT_DMG1", 6); hurt(4, 0, "SHIPSLOT_DMG1", 8); hurt(5, 1, "LAUNCHER", 7);
