@@ -15,6 +15,7 @@ enum eVehicleType { VT = 99 };
 template <unsigned long N> struct TkID { char s[N / 8]; };
 template <int N, class T> struct cTkFixedString { T s[N]; };
 struct cGcInventoryHandle { void *store; int choice, sub; };
+struct cGcInventoryIndex { int x, y; };
 struct cGcInventoryElement { char id[16]; int x, y, amount; float damage; int max, type; char a, inst, pad[6]; };
 struct cGcTechnology { const char *id; int charge, choice; };
 struct Special { int x, y, t; };
@@ -23,11 +24,14 @@ struct alignas(8) cGcInventoryStore {
     uint64_t bits[16]; int16_t w, h, cap, pad; Vec items; char gap[0xC0 - 0x98]; Vec sp; char gap2[0x100 - 0xD0]; int grade; char rest[0x240 - 0x104];
     X int Add(cGcInventoryElement const &);
     X int GetSlotMaxStorage(cGcInventoryElement const &) const;
+    X void GiveSlotTechBonus(cGcInventoryIndex const &);
+    X int GetMaxCapacity(eInventoryChoice, eShipClass) const;
+    X void AddSlotsWithCapacity(eInventoryChoice, int, bool, eShipClass);
     X static cGcInventoryElement CreateTechElement(cGcTechnology const &, int);
     X static bool CanInventoryStoreTechnology(eInventoryChoice, cGcTechnology const &, eShipClass);
 };
 static_assert(sizeof(cGcInventoryStore) == 0x240, "");
-static cGcTechnology kTech[] = {{"LAUNCHER", 200, 5}, {"PROTECT", 100, 1}, {"SCAN1", 0, 1}, {"LASER", 200, 3}, {"BOLT", 100, 3}, {"VEHICLE_GUN", 100, 11}};
+static cGcTechnology kTech[] = {{"LAUNCHER", 200, 5}, {"PROTECT", 100, 1}, {"SCAN1", 0, 1}, {"LASER", 200, 3}, {"BOLT", 100, 3}, {"VEHICLE_GUN", 100, 11}, {"SUBFUEL", 100, 11}, {"TRUCK_BODY02", 0, 11}};
 static cGcInventoryStore S[22][12], T[3];   // T 是多用途工具收藏列表，手上这把的最新数据在 S[3]
 static cGcInventoryStore *pick(int c, int sub) { return &S[c][(c >= 4 && c <= 6) ? (sub < 0 ? 1 : sub) : (c == 10 || c == 11) ? (sub < 0 ? 2 : sub) : 0]; }
 static cGcInventoryStore *pick(cGcInventoryHandle const &h) { return h.store ? static_cast<cGcInventoryStore *>(h.store) : pick(h.choice, h.sub); }
@@ -36,11 +40,25 @@ int cGcInventoryStore::GetSlotMaxStorage(cGcInventoryElement const &e) const { r
 cGcInventoryElement cGcInventoryStore::CreateTechElement(cGcTechnology const &t, int n) {
     cGcInventoryElement e{}; strcpy(e.id, t.id); e.amount = n; e.max = t.charge; e.type = 1; return e; }
 bool cGcInventoryStore::CanInventoryStoreTechnology(eInventoryChoice c, cGcTechnology const &t, eShipClass) { return c == t.choice; }
+void cGcInventoryStore::GiveSlotTechBonus(cGcInventoryIndex const &i) {   // 与真实游戏一样，只接受已开的、没有物品也没有损坏的格子
+    if (i.x >= w || i.y >= h || !(bits[i.y * 1] >> i.x & 1)) return;
+    auto *e = static_cast<cGcInventoryElement *>(items.p); for (uint32_t k = 0; k < items.size; k++) if (e[k].x == i.x && e[k].y == i.y) return;
+    auto *p = static_cast<Special *>(sp.p); for (uint32_t k = 0; k < sp.size; k++) if (p[k].x == i.x && p[k].y == i.y && !p[k].t) return;
+    auto *n = static_cast<Special *>(malloc((sp.size + 1) * 12)); if (sp.size) memcpy(n, p, sp.size * 12); n[sp.size] = {i.x, i.y, 4}; sp = {sp.size + 1, sp.size + 1, n}; }
+int cGcInventoryStore::GetMaxCapacity(eInventoryChoice c, eShipClass k) const {
+    if (c == 3) return cap > 28 ? cap : 28; if (c >= 4 && c <= 6) return k == 2 ? 33 : 0; if (c >= 7 && c <= 9) return k == 0 ? 45 : 0; return c == 1 ? 60 : 120; }
+void cGcInventoryStore::AddSlotsWithCapacity(eInventoryChoice c, int n, bool, eShipClass k) {
+    int have = 0; for (int y = 0; y < h; y++) have += __builtin_popcountll(bits[y]);
+    if (have + n > cap) { int m = GetMaxCapacity(c, k); cap = have + n < m ? have + n : m; while (w * h < cap) h++; cap = w * h; }   // 真实游戏也会把容量抬到整行
+    for (int y = 0; y < h; y++) for (int x = 0; x < w && n > 0; x++) if (!(bits[y] >> x & 1)) { bits[y] |= 1ull << x; n--; } }
+static int dirty = 0;
 struct cGcPlayerInventory {
+    X void DirtyStatCacheForHandle(cGcInventoryHandle const &);
     X cGcInventoryStore *GetInventoryStoreFromChoice(eInventoryChoice, int) const;
     X int SetInventoryElement(cGcInventoryHandle const &, cGcInventoryElement const &);
     X int RemoveFromInventory(cGcInventoryHandle const &, cGcInventoryElement const &);
 };
+void cGcPlayerInventory::DirtyStatCacheForHandle(cGcInventoryHandle const &) { dirty++; }
 cGcInventoryStore *cGcPlayerInventory::GetInventoryStoreFromChoice(eInventoryChoice c, int s) const { return pick(c, s); }
 static cGcInventoryElement *find(cGcInventoryStore *s, int x, int y) {
     auto *e = static_cast<cGcInventoryElement *>(s->items.p);
@@ -63,7 +81,7 @@ struct cGcRealityManager {
     X const void *LookupTechnologyByID(TkID<128> const &, bool) const;
 };
 static bool in(const char *s, std::vector<const char *> v) { for (auto *i : v) if (!strcmp(i, s)) return true; return false; }
-const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT"}) ? this : nullptr; }
+const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT", "U_LASER1", "WEAP_INV_TOKEN", "SUBFUEL"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupSubstanceByID(TkID<128> const &i) const { return in(i.s, {"FUEL1", "LAND1", "OXYGEN"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupTechnologyByID(TkID<128> const &i, bool) const { for (auto &t : kTech) if (!strcmp(t.id, i.s)) return &t; return nullptr; }
 static char gs[0x300000], sim[0x260000];

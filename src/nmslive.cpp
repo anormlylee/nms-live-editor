@@ -1,5 +1,5 @@
 // 修改模块：随游戏启动加载，在游戏每帧更新时执行读写，并在本机开一个网页面板。
-// 所有改动都调用游戏自己的函数完成，不直接改写背包内存。
+// 改动都调用游戏自己的函数完成；只有取消增压没有现成函数，直接从标记列表里删掉那一条。
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -75,6 +75,18 @@ struct Store {
     int grade() const { return at<int32_t>(0x100); }
     const char *name() const { return p + 0x104; }   // 贮藏箱的自定义名称，最长 256 字节
     bool valid(int x, int y) const { return at<uint64_t>(y * 8) >> x & 1; }
+    int opened() const {   // 已开的格子数
+        int n = 0;
+        for (int y = 0; y < height(); y++)
+            for (int x = 0; x < width(); x++) n += valid(x, y);
+        return n;
+    }
+    bool marked(int x, int y, int type) const {   // 标记类型：4 增压，0 被损坏的科技占住
+        auto *v = static_cast<Special *>(specials().ptr);
+        for (uint32_t i = 0; i < specials().size; i++)
+            if (v[i].x == x && v[i].y == y && v[i].type == type) return true;
+        return false;
+    }
     bool sane() const {
         return width() > 0 && width() <= 16 && height() > 0 && height() <= 16 && items().size <= 256 &&
                specials().size <= 256 && (!items().size || items().ptr) && (!specials().size || specials().ptr);
@@ -97,6 +109,10 @@ static struct {
     int (*slotMax)(void *, const Element *);
     Element (*createTech)(const void *, int);
     bool (*canStoreTech)(int, const void *, int);
+    void (*giveBonus)(void *, const int32_t *);      // 给空格子加增压标记
+    int (*maxCapacity)(const void *, int, int);      // 当前等级最多能开多少格
+    void (*addSlots)(void *, int, int, bool, int);   // 从左上角起依次加开格子，需要时加大栏位
+    void (*dirtyStats)(void *, const Handle *);      // 通知游戏重算科技加成
     const void *(*product)(void *, const char *);
     const void *(*substance)(void *, const char *);
     const void *(*technology)(void *, const char *, bool);
@@ -158,6 +174,10 @@ static void resolve() {
     get(G.slotMax, "_ZNK17cGcInventoryStore17GetSlotMaxStorageERK19cGcInventoryElement");
     get(G.createTech, "_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi");
     get(G.canStoreTech, "_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass");
+    get(G.giveBonus, "_ZN17cGcInventoryStore17GiveSlotTechBonusERK17cGcInventoryIndex");
+    get(G.maxCapacity, "_ZNK17cGcInventoryStore14GetMaxCapacityE16eInventoryChoice10eShipClass");
+    get(G.addSlots, "_ZN17cGcInventoryStore20AddSlotsWithCapacityE16eInventoryChoiceib10eShipClass");
+    get(G.dirtyStats, "_ZN18cGcPlayerInventory23DirtyStatCacheForHandleERK18cGcInventoryHandle");
     get(G.product, "_ZNK17cGcRealityManager17LookupProductByIDERK4TkIDILm128EE");
     get(G.substance, "_ZNK17cGcRealityManager19LookupSubstanceByIDERK4TkIDILm128EE");
     get(G.technology, "_ZNK17cGcRealityManager20LookupTechnologyByIDERK4TkIDILm128EEb");
@@ -209,6 +229,13 @@ static void resolve() {
         !contains(add, 0x2D4 / 4, 0xF9400000 | 0x90 / 8 << 10 | 19 << 5 | 9) ||
         !contains(reinterpret_cast<void *>(G.setElement), 0x164 / 4, 0x91000000 | 0x30 << 10 | 23 << 5 | 23))
         gProblem = "栏位数据结构已变化";
+    // 增压标记列表的位置和类型，以及容量、等级的位置
+    void *gb = reinterpret_cast<void *>(G.giveBonus), *mc = reinterpret_cast<void *>(G.maxCapacity);
+    if (!contains(gb, 0xA8 / 4, 0x91000000 | 0xC0 << 10 | 19 << 5) || !contains(gb, 0xA8 / 4, 0x52800000 | 4 << 5 | 8) ||
+        !contains(gb, 0xA8 / 4, 0xB9400000 | 0x8C / 4 << 10 | 19 << 5 | 8) ||
+        !contains(mc, 0xDC / 4, 0x79C00000 | 0x84 / 2 << 10 | 19 << 5 | 8) ||
+        !contains(mc, 0xDC / 4, 0xB9800000 | 0x100 / 4 << 10 | 19 << 5 | 9))
+        gProblem = "增压或扩格的数据结构已变化";
 
     gToolOffset = pairOffset(subIndex, 0x64 / 4);
     void *pv = reinterpret_cast<void *>(G.pageValid);
@@ -332,10 +359,24 @@ static std::string locate(char *inv, int choice, int sub, Handle &h, Store &s) {
     return s.p && s.sane() ? "" : "栏位数据不正常，没有修改";
 }
 
+static int shipClassOf(int choice, int sub) {
+    if (choice >= 4 && choice <= 6) return G.shipClass(G.shipOwnership(), sub);
+    return choice >= 7 && choice <= 9 ? 0 : kAnyShipClass;   // 0 是货船
+}
+
+// 游戏允许开到多少格；0 表示游戏里这种栏位不能扩展
+static int slotLimit(Store s, int choice, int sub) {
+    if (choice < 0 || choice > 9 || !s.opened()) return 0;
+    alignas(16) char t[0x240];   // 在副本上把容量清零再问，否则多用途工具会把现有容量也算作上限
+    memcpy(t, s.p, sizeof t);
+    Store{t}.at<int16_t>(0x84) = 0;
+    return G.maxCapacity(t, choice, shipClassOf(choice, sub));
+}
+
 static std::string dumpStore(Store s, int choice, int sub, const std::string &name) {
     char b[256];
-    snprintf(b, sizeof b, ",\"choice\":%d,\"sub\":%d,\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"slots\":[",
-             choice, sub, techOnly(choice) ? "true" : "false", s.width(), s.height(), s.capacity(), s.grade());
+    snprintf(b, sizeof b, ",\"choice\":%d,\"sub\":%d,\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"limit\":%d,\"slots\":[",
+             choice, sub, techOnly(choice) ? "true" : "false", s.width(), s.height(), s.capacity(), s.grade(), slotLimit(s, choice, sub));
     std::string r = "{\"name\":" + quote(name) + b;
     for (int y = 0; y < s.height(); y++)
         for (int x = 0; x < s.width(); x++) r += s.valid(x, y) ? (r.back() == '[' ? "1" : ",1") : (r.back() == '[' ? "0" : ",0");
@@ -414,8 +455,42 @@ static std::string readState() {
     return r + "]}";
 }
 
-// ---------------------------------------------------------------- 修改
+// ---------------------------------------------------------------- 物品能放在哪里
 typedef std::map<std::string, std::string> Args;
+static bool num(const Args &a, const char *k, int &v);
+
+// 同一编号可能既是物品又是科技，所以按栏位类型决定先查哪一张表。返回：0 不存在，1 能放，T 是科技但不能装这里，P 是物品但不能放这里
+static char fits(void *rm, const char *id, int choice, int cls, int *type = nullptr, const void **tech = nullptr) {
+    bool sub = G.substance(rm, id), item = sub || G.product(rm, id);
+    const void *t = item && !techOnly(choice) ? nullptr : G.technology(rm, id, false);
+    if (type) *type = t ? 1 : sub ? 0 : 2;
+    if (tech) *tech = t;
+    if (t && G.canStoreTech(choice, t, cls)) return '1';
+    return item ? techOnly(choice) ? 'P' : '1' : t ? 'T' : '0';
+}
+
+static std::string listFits(const Args &a, const std::vector<std::string> &ids) {
+    int choice, sub;
+    if (!num(a, "choice", choice) || !num(a, "sub", sub)) return fail("栏位参数不对");
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
+    Handle h;
+    Store s;
+    std::string why = locate(inv, choice, sub, h, s), r;
+    if (!why.empty()) return fail(why);
+    int cls = choice >= 4 && choice <= 6 ? shipClassOf(choice, sub) : kAnyShipClass;
+    void *rm = G.reality(G.app);
+    for (auto &i : ids) {
+        char id[16] = {0};
+        memcpy(id, i.data(), i.size() < 15 ? i.size() : 15);
+        r += i.size() > 15 ? '0' : fits(rm, id, choice, cls);
+    }
+    return "{\"ok\":true,\"fits\":\"" + r + "\"}";
+}
+
+// ---------------------------------------------------------------- 修改
 static bool num(const Args &a, const char *k, int &v) {
     auto i = a.find(k);
     if (i == a.end() || i->second.empty()) return false;
@@ -470,26 +545,27 @@ static std::string edit(const Args &a, bool removing) {
         char id[16] = {0};
         memcpy(id, idIt->second.data(), idIt->second.size());
         void *rm = G.reality(G.app);
-        if (G.substance(rm, id) || G.product(rm, id)) {
-            if (techOnly(choice)) return fail("科技栏只能放科技，请换到主栏位或货舱");
-            if (!hasAmount || amount < 1) return fail("数量不对");
-            memcpy(e.id, id, 16);
-            e.type = G.substance(rm, id) ? 0 : 2;
-            e.x = x; e.y = y;
-            e.installed = 1;
-            e.max = G.slotMax(s.p, &e);
-            if (e.max <= 0) return fail("游戏不允许这件物品堆叠在这里");
-            e.amount = amount > e.max ? e.max : amount;
-        } else if (const void *t = G.technology(rm, id, false)) {
-            int cls = choice >= 4 && choice <= 6 ? G.shipClass(G.shipOwnership(), sub) : kAnyShipClass;
-            if (!G.canStoreTech(choice, t, cls)) return fail("这个科技不能装在这里");
+        int cls = choice >= 4 && choice <= 6 ? shipClassOf(choice, sub) : kAnyShipClass, type;
+        const void *t;
+        char ok = fits(rm, id, choice, cls, &type, &t);
+        if (ok == '0') return fail("当前游戏版本里没有这个物品编号");
+        if (ok == 'P') return fail("这是物品，不是科技，请放到主栏位或货舱");
+        if (ok == 'T') return fail(techOnly(choice) ? "这个科技不能装在这里" : "这是科技，请装到对应的科技栏");
+        if (type == 1) {
             e = G.createTech(t, -1);
             if (e.max > 0) e.amount = e.max;
             e.x = x; e.y = y;
             e.damage = 0;
             e.installed = 1;
         } else {
-            return fail("当前游戏版本里没有这个物品编号");
+            if (!hasAmount || amount < 1) return fail("数量不对");
+            memcpy(e.id, id, 16);
+            e.type = type;
+            e.x = x; e.y = y;
+            e.installed = 1;
+            e.max = G.slotMax(s.p, &e);
+            if (e.max <= 0) return fail("游戏不允许这件物品堆叠在这里");
+            e.amount = amount > e.max ? e.max : amount;
         }
         if (cur) {
             G.removeElement(inv, &h, &old);
@@ -504,6 +580,83 @@ static std::string edit(const Args &a, bool removing) {
     }
     say("修改 栏位%d/%d (%d,%d) %s x%d -> %.16s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, now->id, now->amount);
     return "{\"ok\":true,\"amount\":" + std::to_string(now->amount) + "}";
+}
+
+static bool setBoost(Store s, int x, int y, bool on) {
+    if (s.marked(x, y, 4) == on) return true;
+    if (on) {
+        // 游戏只肯给空格子加增压；在“没有物品”的副本上调用，再把标记列表放回来，物品不受影响
+        alignas(16) char t[0x240];
+        memcpy(t, s.p, sizeof t);
+        Store{t}.at<Vec>(0x88).size = 0;
+        int32_t at[2] = {x, y};
+        G.giveBonus(t, at);
+        s.at<Vec>(0xC0) = Store{t}.at<Vec>(0xC0);
+        return s.marked(x, y, 4);
+    }
+    Vec &v = s.at<Vec>(0xC0);
+    auto *p = static_cast<Special *>(v.ptr);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < v.size; i++)
+        if (!(p[i].type == 4 && p[i].x == x && p[i].y == y)) p[n++] = p[i];
+    v.size = n;
+    return true;
+}
+
+// 增压：on=1/0，给出 x、y 改一格，all=1 改整栏。扩格：count=几格，或 all=1 开到上限
+static std::string tune(const Args &a, bool expanding) {
+    int choice, sub, x = 0, y = 0, on = 0, count = 0, all = 0;
+    if (!num(a, "choice", choice) || !num(a, "sub", sub)) return fail("栏位参数不对");
+    num(a, "all", all);
+    char *inv = inventory();
+    if (!inv) return fail("游戏还没初始化完");
+    Store suit{G.store(inv, 0, -1)};
+    if (!suit.p || !suit.sane() || suit.width() < 2) return fail("还没有进入存档");
+    Handle h;
+    Store s;
+    std::string why = locate(inv, choice, sub, h, s);
+    if (!why.empty()) return fail(why);
+
+    if (expanding) {
+        int limit = slotLimit(s, choice, sub), before = s.opened();
+        if (!limit) return fail("游戏里这种栏位不能扩展");
+        if (before >= limit) return fail("已经开到上限 " + std::to_string(limit) + " 格");
+        if (!all && (!num(a, "count", count) || count < 1)) return fail("格数不对");
+        if (all || count > limit - before) count = limit - before;
+        G.addSlots(s.p, choice, count, false, shipClassOf(choice, sub));
+        int now = s.opened();
+        if (now <= before) return fail("游戏没有加开格子");
+        say("扩格 栏位%d/%d %d -> %d，上限 %d", choice, sub, before, now, limit);
+        return "{\"ok\":true,\"count\":" + std::to_string(now) + "}";
+    }
+
+    if (!techOnly(choice)) return fail("只有科技栏能设增压");
+    if (!num(a, "on", on) || (on != 0 && on != 1)) return fail("增压参数不对");
+    int was = 0, skipped = 0, now = 0;
+    for (int j = 0; j < s.height(); j++)
+        for (int i = 0; i < s.width(); i++) was += s.valid(i, j) && s.marked(i, j, 4);
+    if (!all) {
+        if (!num(a, "x", x) || !num(a, "y", y) || x < 0 || y < 0 || x >= s.width() || y >= s.height() || !s.valid(x, y))
+            return fail("这个格子还没解锁");
+        if (on && s.marked(x, y, 0)) return fail("这个格子被损坏的科技占着，修好后才能设增压");
+        if (!setBoost(s, x, y, on)) return fail("游戏没有接受这次增压修改");
+    } else if (on) {
+        for (int j = 0; j < s.height(); j++)
+            for (int i = 0; i < s.width(); i++)
+                if (s.valid(i, j)) skipped += s.marked(i, j, 0) || !setBoost(s, i, j, true);
+    } else {   // 连同还没开的格子一起清掉，否则以后扩格时又会冒出来
+        Vec &v = s.at<Vec>(0xC0);
+        auto *p = static_cast<Special *>(v.ptr);
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < v.size; i++)
+            if (p[i].type != 4) p[n++] = p[i];
+        v.size = n;
+    }
+    G.dirtyStats(inv, &h);
+    for (int j = 0; j < s.height(); j++)
+        for (int i = 0; i < s.width(); i++) now += s.valid(i, j) && s.marked(i, j, 4);
+    say("增压 栏位%d/%d %s：%d -> %d 格，跳过 %d", choice, sub, all ? "整栏" : ("(" + std::to_string(x) + "," + std::to_string(y) + ")").c_str(), was, now, skipped);
+    return "{\"ok\":true,\"count\":" + std::to_string(now) + ",\"skipped\":" + std::to_string(skipped) + "}";
 }
 
 // ---------------------------------------------------------------- 本机网页服务
@@ -542,14 +695,28 @@ static void reply(int fd, int code, const char *type, const std::string &body) {
     sendAll(fd, h + body);
 }
 
-static void serveFile(int fd, const char *name, const char *type) {
-    std::string p = std::string(getenv("NMS_LIVE_ROOT") ?: ".") + "/web/" + name, b;
-    FILE *f = fopen(p.c_str(), "rb");
-    if (!f) return reply(fd, 404, "text/plain", "缺少文件 " + p);
+static bool readFile(const char *name, std::string &b) {
+    FILE *f = fopen((std::string(getenv("NMS_LIVE_ROOT") ?: ".") + "/web/" + name).c_str(), "rb");
+    if (!f) return false;
     char buf[65536];
     for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) b.append(buf, n);
     fclose(f);
+    return true;
+}
+
+static void serveFile(int fd, const char *name, const char *type) {
+    std::string b;
+    if (!readFile(name, b)) return reply(fd, 404, "text/plain", std::string("缺少文件 ") + name);
     reply(fd, 200, type, b);
+}
+
+// 物品库里的全部编号，顺序与文件一致。每条都以 [" 开头，这两个字符不会出现在别处
+static std::vector<std::string> itemIds() {
+    std::string b;
+    std::vector<std::string> r;
+    readFile("items.json", b);
+    for (size_t i = b.find("[\""); i != std::string::npos; i = b.find("[\"", i + 2)) r.push_back(b.substr(i + 2, b.find('"', i + 2) - i - 2));
+    return r;
 }
 
 static void handle(int fd) {
@@ -582,12 +749,15 @@ static void handle(int fd) {
     if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
-    bool set = path == "/api/set", del = path == "/api/remove", state = path == "/api/state";
-    if (!(method == "GET" && state) && !(method == "POST" && (set || del))) return reply(fd, 404, "text/plain", "没有这个地址");
-    if (!state && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
+    bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand";
+    bool state = path == "/api/state", fit = path == "/api/fits";
+    if (!(method == "GET" && (state || fit)) && !(method == "POST" && (set || del || boost || more))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!state && !fit && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
-    if (!runOnGame([=] { return state ? readState() : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    std::vector<std::string> ids;
+    if (fit) ids = itemIds();
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : boost || more ? tune(args, more) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 

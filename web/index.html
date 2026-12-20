@@ -12,6 +12,8 @@ header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:12px 18
 h1{font-size:16px;margin:0}h2{font-size:13px;color:var(--dim);font-weight:500;margin:22px 0 8px}h2:first-child{margin-top:0}
 #link{display:flex;align-items:center;gap:7px;color:var(--dim)}
 #link:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--bad)}#link.on:before{background:var(--sub)}
+#note{margin-left:auto;color:var(--sub)}#note.bad{color:var(--bad)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}.bar button{padding:4px 10px;font-size:13px}
 nav{border-right:1px solid var(--line);padding:12px 8px;overflow:auto}
 button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--dim)}button:disabled{opacity:.4;cursor:default}
@@ -42,15 +44,17 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 </style>
 </head>
 <body>
-<header><h1>无人深空 实时背包</h1><div id="link" role="status">正在连接游戏</div></header>
+<header><h1>无人深空 实时背包</h1><div id="link" role="status">正在连接游戏</div><div id="note" role="status"></div></header>
 <nav id="nav" aria-label="栏位"></nav>
 <main id="main"></main>
 <aside id="side"></aside>
 <script>
 const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
-let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,last='',busy=false
+let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,last='',busy=false,fits={}
 const name=id=>(byId.get(id.split('#')[0])||[])[1]||id
 const same=(a,b)=>a&&b&&a.choice===b.choice&&a.sub===b.sub&&a.x===b.x&&a.y===b.y
+const tag=s=>`${s.choice}/${s.sub}/${state.groups.find(g=>g.stores.includes(store(s)))?.name}`
+const boosted=s=>!!store(s)?.special.some(v=>v[0]===s.x&&v[1]===s.y&&v[2]===4)
 const store=s=>state?.groups.flatMap(g=>g.stores).find(t=>t.choice===s.choice&&t.sub===s.sub)
 const at=s=>store(s)?.items.find(i=>i.x===s.x&&i.y===s.y)
 
@@ -65,16 +69,21 @@ function drawMain(){
   const g=state.groups.find(g=>g.key===group)||state.groups[0];group=g.key
   $('main').replaceChildren(...g.stores.filter(s=>s.slots.includes(1)).flatMap(s=>{
     const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
+    const open=s.slots.reduce((a,b)=>a+b,0),left=s.limit-open,hot=s.special.filter(v=>v[2]===4&&s.slots[v[1]*s.w+v[0]]).length
+    const act=(t,op,args,ask,off)=>el('button',{textContent:t,disabled:!!off,onclick(){if(!ask||confirm(ask))tune(op,s,args)}})
+    const bar=el('div',{className:'bar'})
+    if(s.limit)bar.append(act('加开 1 格','expand',{count:1},'',left<1),act('全部开满','expand',{all:1},`把“${s.name}”从 ${open} 格开到上限 ${s.limit} 格？开了以后不能收回。`,left<1))
+    if(s.tech)bar.append(act('全部设为增压','boost',{all:1,on:1},'',hot===open),act('全部取消增压','boost',{all:1,on:0},'',!s.special.some(v=>v[2]===4)))
     const it=new Map(s.items.map(i=>[i.x+','+i.y,i])),sp=new Map(s.special.map(v=>[v[0]+','+v[1],v[2]]))
     const rows=Math.ceil((s.slots.lastIndexOf(1)+1)/s.w)   // 末尾整行未解锁的不画
     for(let y=0;y<rows;y++)for(let x=0;x<s.w;x++){
       const i=it.get(x+','+y),k=sp.get(x+','+y),me={choice:s.choice,sub:s.sub,x,y}
       const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k===4?' bonus':'')+(i?.type===1&&i.damage>0||k===0?' broken':'')+(s.slots[y*s.w+x]?'':' locked'),
         onclick(){sel=me;pick=null;draw();drawSide()}})
-      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',i?name(i.id):'空格子')
+      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',(i?name(i.id):'空格子')+(k===4?'，增压':''))
       if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:i.type===1?i.damage>0?'已损坏':(i.max>0?Math.round(i.amount/i.max*100)+'%':''):i.amount}))
       grid.append(b)}
-    return[el('h2',{textContent:`${s.name}　${s.items.length} / ${s.slots.reduce((a,b)=>a+b,0)} 格`}),grid]}))
+    return[el('h2',{textContent:`${s.name}　已用 ${s.items.length} / 已开 ${open} 格${s.limit?`，上限 ${s.limit} 格`:''}${s.tech?`，增压 ${hot} 格`:''}`}),...(bar.children.length?[bar]:[]),grid]}))
 }
 function draw(){drawNav();drawMain()}
 function drawSide(){
@@ -92,31 +101,49 @@ function drawSide(){
   }
   if(cur)out.push(el('button',{className:'del',textContent:'移除物品',onclick(){
     if(cur.type!==1||confirm(`确定移除科技“${name(cur.id)}”？`))send('remove',{})}}))
+  if(s.tech){const on=boosted(sel)
+    out.push(el('button',{textContent:on?'取消这一格的增压':'把这一格设为增压',onclick(){send('boost',{on:on?0:1})}}))}
   const q=el('input',{type:'search',placeholder:'中文名、英文名或编号'}),found=el('div',{id:'found'}),
     amt=el('input',{type:'number',min:1,value:9999}),go=el('button',{className:'go',textContent:cur?'替换':'放入',disabled:true,onclick(){send('set',{id:pick,amount:amt.value})}})
-  const list=()=>{const v=q.value.trim().toLowerCase();pick=null;go.disabled=true
-    const hit=v?items.filter(i=>/科技|升级/.test(i[3])===s.tech&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v)))
-      .sort((a,b)=>(b[1]===q.value.trim())-(a[1]===q.value.trim())||a[1].length-b[1].length).slice(0,60):[]
-    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1],el('small',{textContent:`${i[3]}${i[2]?'，'+i[2]:''}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
-    if(v&&!hit.length)found.append(el('p',{textContent:s.tech?'科技栏里没有匹配的科技':'没有匹配的物品'}))}
+  const can=tag(sel);if(!fits[can])loadFits(sel,can).then(()=>{if(q.isConnected&&q.value&&!pick)list()})
+  const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=null;go.disabled=true
+    if(v&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
+    const all=v?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
+    const hit=all.filter(i=>i[5]==='1').sort((a,b)=>(b[1]===q.value.trim())-(a[1]===q.value.trim())||a[1].length-b[1].length).slice(0,60)
+    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1],el('small',{textContent:`${s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
+    const other=all.filter(i=>i[5]!=='1'),item=other.filter(i=>i[5]==='P'),tech=other.filter(i=>i[5]==='T')
+    const tell=(a,t)=>a.length&&found.append(el('p',{textContent:`“${a[0][1]}”${a.length>1?`等 ${a.length} 件`:''}${t}`}))
+    if(v&&!hit.length&&!other.length)found.append(el('p',{textContent:'没有匹配的结果'}))
+    if(!hit.length){tell(item,'是物品，要放进主栏位或货舱。');tell(tech,s.tech?'是科技，但不能装在这个科技栏。':'是科技，要装进对应的科技栏。')}}
   q.oninput=list
   out.push(el('label',{},cur?'换成别的物品':'放入物品',q),found)
   if(!s.tech)out.push(el('label',{},'数量，超出上限时自动按上限放入',amt))
   out.push(go,msg);side.replaceChildren(...out)
+}
+async function loadFits(s,key){
+  try{const r=await(await fetch(`/api/fits?choice=${s.choice}&sub=${s.sub}`)).json();if(r.ok&&r.fits.length===items.length)fits[key]=r.fits}catch{}
+}
+async function tune(op,s,args){
+  if(busy)return;busy=true
+  let r;try{r=await(await fetch(`/api/${op}?${new URLSearchParams({choice:s.choice,sub:s.sub,...args})}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
+  busy=false;await poll(true);drawSide()
+  const n=$('note');n.className=r.ok?'':'bad'
+  n.textContent=!r.ok?r.error:op==='expand'?`${s.name}现在有 ${r.count} 格`:args.on?`${s.name}现在有 ${r.count} 格增压${r.skipped?`，${r.skipped} 格被损坏的科技占着，没有改`:''}`:'增压已全部取消。下次读档时，游戏可能会补回默认的增压格'
+  clearTimeout(tune.t);tune.t=setTimeout(()=>n.textContent='',8000)
 }
 async function send(op,args){
   if(busy)return;busy=true
   const cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
   let r;try{r=await(await fetch(`/api/${op}?${p}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;await poll(true);drawSide()
-  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
+  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='boost'?(args.on?'已设为增压':'已取消增压'):`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
 }
 async function poll(force){
   if(busy&&!force)return
   let r,t;try{t=await(await fetch('/api/state')).text();r=JSON.parse(t)}catch{r={ok:false,error:'连不上游戏。请从 Steam 启动游戏，启动后这里会自动恢复。'};t=r.error}
   $('link').className=r.ok?'on':'';$('link').textContent=r.ok?'已连接游戏':'未连接'
   if(t===last)return;last=t
-  if(!r.ok){state=null;sel=null;$('nav').replaceChildren();$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
+  if(!r.ok){state=null;sel=null;fits={};$('nav').replaceChildren();$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
   const was=sel&&at(sel)?.id;state=r;if(sel&&!store(sel))sel=null;draw()
   const now=sel&&at(sel)?.id;if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }

@@ -104,6 +104,46 @@ try:
         ok(name, not r["ok"] and r["error"], r)
     r = post("set", 4, 1, 2, 1, id="REJECT", amount=1)
     ok("放入失败时恢复原物品", not r["ok"] and "已恢复" in r["error"] and item(4, 1, 2, 1)["amount"] == 5, r)
+    # 检索判定
+    ids = [i[0] for i in json.loads(http("/items.json")[1])]
+    def fit(choice, sub): r = json.loads(http(f"/api/fits?choice={choice}&sub={sub}")[1]); return dict(zip(ids, r["fits"])) if r["ok"] and len(r["fits"]) == len(ids) else r
+    main, gun, suit, car = fit(0, -1), fit(3, 1), fit(1, -1), fit(11, 2)
+    ok("未安装的升级模块和扩展道具算物品", all(main[i] == "1" and gun[i] == "P" for i in ("U_LASER1", "WEAP_INV_TOKEN")))
+    ok("载具科技只能装载具科技栏", car["TRUCK_BODY02"] == "1" and main["TRUCK_BODY02"] == "T" and gun["TRUCK_BODY02"] == "T")
+    ok("多用途工具科技不混入背包科技栏", gun["BOLT"] == "1" and suit["BOLT"] == "T" and suit["PROTECT"] == "1" and main["FUEL1"] == "1")
+    ok("游戏里没有的编号不给选", main["TRA_ALLOY1"] == "0")
+    ok("编号同时是物品和科技时按栏位区分", car["SUBFUEL"] == "1" and main["SUBFUEL"] == "1" and post("set", 11, 2, 2, 0, id="SUBFUEL")["ok"] and item(11, 2, 2, 0)["type"] == 1
+       and post("set", 10, 2, 2, 0, id="SUBFUEL", amount=3)["ok"] and item(10, 2, 2, 0)["type"] == 2)
+    ok("升级模块能放进主栏位", post("set", 0, -1, 8, 1, id="U_LASER1", amount=1)["ok"] and item(0, -1, 8, 1)["type"] == 2)
+    r = post("set", 3, 1, 5, 0, id="U_LASER1", amount=1); ok("科技栏放升级模块时说明原因", "是物品" in r.get("error", ""), r)
+    # 增压
+    def tune(op, choice, sub, **k): return json.loads(http(f"/api/{op}?" + urllib.parse.urlencode(dict(choice=choice, sub=sub, **k)), "POST", {"X-NMS-Live": "1"})[1])
+    def store(choice, sub): return next(s for g in json.loads(http("/api/state")[1])["groups"] for s in g["stores"] if (s["choice"], s["sub"]) == (choice, sub))
+    hot = lambda c, n: sorted((v[0], v[1]) for v in store(c, n)["special"] if v[2] == 4)
+    before = store(3, 1)["items"]
+    ok("有科技的格子也能设增压，科技不变", tune("boost", 3, 1, x=0, y=0, on=1)["count"] == 1 and hot(3, 1) == [(0, 0)] and store(3, 1)["items"] == before)
+    ok("重复设增压不会多记", tune("boost", 3, 1, x=0, y=0, on=1)["count"] == 1 and len(store(3, 1)["special"]) == 1)
+    ok("全部设为增压", tune("boost", 3, 1, all=1, on=1)["count"] == 24 and len(hot(3, 1)) == 24 and store(3, 1)["items"] == before)
+    ok("取消指定格子的增压", tune("boost", 3, 1, x=0, y=0, on=0)["count"] == 23 and (0, 0) not in hot(3, 1))
+    ok("全部取消增压", tune("boost", 3, 1, all=1, on=0)["count"] == 0 and store(3, 1)["special"] == [])
+    ok("增压不影响别的多用途工具", hot(3, 0) == hot(3, 2) == [])
+    r = tune("boost", 5, 0, all=1, on=1); ok("整栏增压跳过损坏的格子并保留损坏标记", r["count"] == 23 and r["skipped"] == 1 and [4, 0, 0] in store(5, 0)["special"], r)
+    ok("整栏取消增压保留损坏标记", tune("boost", 5, 0, all=1, on=0)["ok"] and store(5, 0)["special"] == [[4, 0, 0]])
+    # 扩格
+    ok("上限按栏位和飞船种类取", [store(c, n)["limit"] for c, n in ((0, -1), (1, -1), (3, 1), (4, 0), (7, -1), (10, 2), (12, -1))] == [120, 60, 28, 33, 45, 0, 0])
+    before = store(3, 1)["items"]
+    r = tune("expand", 3, 1, count=1); s3 = store(3, 1); ok("加开一格", r["count"] == 25 and sum(s3["slots"]) == 25 and s3["items"] == before, r)
+    ok("全部开满不超过上限", tune("expand", 3, 1, all=1)["count"] == 28 and sum(store(3, 1)["slots"]) == 28 and store(3, 1)["limit"] == 28)
+    ok("开满后不能再加", "上限" in tune("expand", 3, 1, count=1)["error"])
+    ok("收着的多用途工具可单独扩格", tune("expand", 3, 2, count=999)["count"] == 28 and sum(store(3, 0)["slots"]) == 24)
+    ok("主栏位、飞船和货船可开满", [tune("expand", c, n, all=1)["count"] for c, n in ((0, -1), (1, -1), (4, 0), (5, 0), (7, -1))] == [120, 60, 33, 33, 45])
+    ok("新开的格子能放物品", post("set", 0, -1, 9, 11, id="FUEL1", amount=5)["ok"] and item(0, -1, 9, 11)["amount"] == 5)
+    for name, r in {"拒绝在主栏位设增压": tune("boost", 0, -1, x=0, y=0, on=1), "拒绝给损坏的格子设增压": tune("boost", 5, 0, x=4, y=0, on=1),
+        "拒绝给未解锁格子设增压": tune("boost", 8, -1, x=9, y=2, on=1), "拒绝错误的增压参数": tune("boost", 1, -1, x=0, y=0, on=2), "拒绝缺少坐标": tune("boost", 1, -1, on=1),
+        "拒绝扩展载具": tune("expand", 10, 2, all=1), "拒绝扩展贮藏箱": tune("expand", 12, -1, all=1), "拒绝收回格子": tune("expand", 8, -1, count=-3),
+        "拒绝不写格数": tune("expand", 8, -1), "拒绝扩展没有的货舱": tune("expand", 6, 0, all=1), "拒绝扩展没有的飞船": tune("expand", 4, 5, all=1)}.items():
+        ok(name, not r["ok"] and r["error"], r)
+    ok("没有面板标记不能扩格", http("/api/expand?choice=0&sub=-1&all=1", "POST")[0] == 403)
     ok("没有面板标记的修改被拒", http("/api/set?choice=0&sub=-1&x=0&y=0&id=FUEL1&amount=1", "POST")[0] == 403)
     ok("外部域名访问被拒", http("/api/state", headers={"Host": "evil.example"})[0] == 403)
     ok("面板与物品库可访问", http("/")[0] == 200 and len(json.loads(http("/items.json")[1])) > 5000)
