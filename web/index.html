@@ -20,10 +20,10 @@ nav button{display:block;width:100%;text-align:left;border-color:transparent;mar
 nav button[aria-current=true]{background:var(--pane);border-color:var(--line);color:var(--hot)}
 nav small{color:var(--dim)}
 main{overflow:auto;padding:18px}
-.grid{display:grid;gap:6px;justify-content:start}
-.slot{width:92px;height:72px;padding:6px 7px;background:var(--pane);border-radius:6px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;border-left:3px solid var(--line);overflow:hidden}
-.slot b{font-weight:500;font-size:12px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.slot span{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.grid{display:grid;gap:6px}
+.slot{min-width:0;height:72px;padding:6px 7px;background:var(--pane);border-radius:6px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;border-left:3px solid var(--line);overflow:hidden}
+.slot b{font-weight:500;font-size:12px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-all}
+.slot span{font-size:12px;white-space:nowrap;color:var(--dim);font-variant-numeric:tabular-nums}
 .t0{border-left-color:var(--sub)}.t1{border-left-color:var(--tech)}.t2{border-left-color:var(--prod)}
 .slot.bonus{box-shadow:inset 0 0 0 1px var(--hot)}.slot.broken span{color:var(--bad)}
 .slot.locked{visibility:hidden}.slot[aria-pressed=true]{outline:2px solid var(--hot)}
@@ -64,14 +64,14 @@ function drawNav(){
 function drawMain(){
   const g=state.groups.find(g=>g.key===group)||state.groups[0];group=g.key
   $('main').replaceChildren(...g.stores.flatMap(s=>{
-    const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},92px)`
+    const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
     const it=new Map(s.items.map(i=>[i.x+','+i.y,i])),sp=new Map(s.special.map(v=>[v[0]+','+v[1],v[2]]))
     for(let y=0;y<s.h;y++)for(let x=0;x<s.w;x++){
       const i=it.get(x+','+y),k=sp.get(x+','+y),me={choice:s.choice,sub:s.sub,x,y}
       const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k===4?' bonus':'')+(i&&i.damage>0||k===0?' broken':'')+(s.slots[y*s.w+x]?'':' locked'),
         onclick(){sel=me;pick=null;draw();drawSide()}})
       b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',i?name(i.id):'空格子')
-      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:i.damage>0?'已损坏':i.type===1?(i.max>0?i.amount+' / '+i.max:''):i.amount+' / '+i.max}))
+      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:i.damage>0?'已损坏':i.type===1?(i.max>0?i.amount+' / '+i.max:''):i.amount}))
       grid.append(b)}
     return[el('h2',{textContent:`${s.name}　${s.items.length} / ${s.slots.reduce((a,b)=>a+b,0)} 格`}),grid]}))
 }
