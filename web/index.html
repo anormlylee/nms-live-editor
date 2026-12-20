@@ -123,7 +123,7 @@ function drawSide(){
     if(!r.options.length){go.disabled=busy;return say('这种模块不能指定属性，装上时由游戏随机生成。')}
     const bs=r.options.map(o=>{const[a,...rest]=o.stats.map(s=>s.map(plain))
       const b=el('button',{onclick(){roll=o;go.disabled=busy;for(const c of bs)c.setAttribute('aria-pressed',c===b)}},`${a[0]} ${a[1]}（最高）`,
-        el('small',{textContent:rest.length?'同时有：'+rest.map(s=>s[0]+' '+s[1]+(s[1]===s[2]?'（最高）':`（最高可到 ${s[2]}）`)).join('、'):'只有这一种属性'}));b.setAttribute('aria-pressed',false);return b})
+        el('small',{textContent:rest.length?'同时有：'+rest.map(s=>s[0]+' '+s[1]+(s[1]===s[2]?'（最高）':`（最好可到 ${s[2]}）`)).join('、'):'只有这一种属性'}));b.setAttribute('aria-pressed',false);return b})
     rolls.replaceChildren(el('p',{textContent:bs.length>1?'选择让哪种属性最高':'这个模块的属性'}),...bs);if(bs.length===1)bs[0].click();rolls.scrollIntoView({block:'nearest'})}
   const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=roll=null;rolls.replaceChildren();go.disabled=true
     if((v||s.tech)&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
