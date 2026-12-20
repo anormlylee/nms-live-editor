@@ -8,8 +8,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
@@ -109,6 +111,9 @@ static struct {
     int (*slotMax)(void *, const Element *);
     Element (*createTech)(const void *, int);
     bool (*canStoreTech)(int, const void *, int);
+    const void *(*moduleData)(void *, const char *);  // 升级模块的属性范围
+    float (*curve)(float, int);
+    const char *playerGlobals;
     int (*moduleCategory)(void *, const char *);     // 升级模块装上后属于哪一类科技；装不了的物品返回 18
     const void *(*moduleTech)(void *, const char *, uint64_t, bool, bool);   // 按随机种子把升级模块变成属性随机的科技，与游戏里安装时相同
     void (*giveBonus)(void *, const int32_t *);      // 给空格子加增压标记
@@ -176,6 +181,9 @@ static void resolve() {
     get(G.removeElement, "_ZN18cGcPlayerInventory19RemoveFromInventoryERK18cGcInventoryHandleRK19cGcInventoryElement");
     get(G.slotMax, "_ZNK17cGcInventoryStore17GetSlotMaxStorageERK19cGcInventoryElement");
     get(G.createTech, "_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi");
+    get(G.moduleData, "_ZNK17cGcRealityManager28LookupProceduralTechDataByIDERK4TkIDILm128EE");
+    get(G.curve, "_ZN16cTkCurveFunction9CalculateEf6eCurve");
+    get(G.playerGlobals, "gGcPlayerGlobals");
     get(G.moduleCategory, "_ZN17cGcRealityManager35LookupDeployTechCategoryFromProductERK4TkIDILm128EE");
     get(G.moduleTech, "_ZN17cGcRealityManager33LookupDeployTechnologyFromProductERK4TkIDILm128EE7cTkSeedb");
     get(G.canStoreTech, "_ZN17cGcInventoryStore27CanInventoryStoreTechnologyE16eInventoryChoiceRK13cGcTechnology10eShipClass");
@@ -513,7 +521,98 @@ static std::string listFits(const Args &a, const std::vector<std::string> &ids) 
         memcpy(id, i.data(), i.size() < 15 ? i.size() : 15);
         r += i.size() > 15 ? '0' : fits(rm, id, choice, cls);
     }
-    return "{\"ok\":true,\"fits\":\"" + r + "\"}";
+    return "{\"ok\":true,\"best\":true,\"fits\":\"" + r + "\"}";
+}
+
+// ---------------------------------------------------------------- 升级模块的最高属性
+// 模块的属性完全由编号末尾的五位数决定。这里照游戏 GenerateProceduralTechnology 的算法把十万个数都算一遍，挑最好的；
+// 装之前再和游戏真正生成的数值逐条核对，对不上就不用。
+struct StatRoll { int stat; float value, good; };   // good：1 是这条属性的上限，0 是下限
+struct ModuleRoll { int n; StatRoll s[4]; };
+struct Best { int number, n; float sum, low; };
+template <class T> static T peek(const void *p, int at) { T v; memcpy(&v, static_cast<const char *>(p) + at, sizeof v); return v; }
+
+static ModuleRoll rollModule(void *rm, const char *d, int skip, uint32_t number) {
+    uint32_t a = (number ^ number >> 16 ^ 0x3D) * 9;
+    a = (a ^ a >> 4) * 0x1B873593;
+    a ^= a >> 15;
+    uint32_t lo = a > 1 ? a : 1, hi = a ^ (a >> 16 | a << 16);
+    auto next = [&] { uint64_t r = static_cast<uint64_t>(lo) * 0x5A76F899 + hi; lo = static_cast<uint32_t>(r); hi = r >> 32; return lo; };
+    auto unit = [&] { return static_cast<float>(next() * (1.0 / 4294967295.0)); };
+    const char *curves = peek<const char *>(rm, 0) + 0xD174;
+    while (skip-- > 0) next();
+    int grade = peek<int>(d, 0x7C);
+    bool lucky = grade >= 4 && grade <= 6 && peek<int>(G.playerGlobals, 0x1024) > static_cast<int>(static_cast<uint64_t>(next()) * 100 >> 32);
+    float t = G.curve(unit(), curves[peek<int>(d, 0x80)]);
+    int most = peek<int>(d, 0x74), least = peek<int>(d, 0x78);
+    float want = fmaf(static_cast<float>(most) - static_cast<float>(least), lucky ? 1 : t, static_cast<float>(least));
+    int n = static_cast<int>(want + copysignf(.5f, want));
+
+    const char *level = peek<const char *>(d, 0x50), *sure[32], *maybe[32];
+    int total = peek<int>(d, 0x58), ns = 0, nm = 0;
+    for (int i = 0; i < total; i++) (level[i * 0x14 + 0x10] == 1 ? sure[ns++] : maybe[nm++]) = level + i * 0x14;
+    for (uint64_t i = nm; i >= 2; i--) std::swap(maybe[i - 1], maybe[next() * i >> 32]);
+    n = std::min({ns + n, ns + nm, 4});
+    ModuleRoll r{std::max(n, 0), {}};
+    for (int i = 0; i < r.n; i++) {
+        const char *l = i < ns ? sure[i] : maybe[i - ns];
+        int c = peek<int>(l, 0xC);
+        float v = G.curve(unit(), curves[c]), top = peek<float>(l, 4), bottom = peek<float>(l, 8);
+        if (lucky) { float u = unit(); v = c < 5 ? fmaf(u, .15f, .85f) : fmaf(u, .14f, .01f); }
+        r.s[i] = {peek<int>(l, 0), fmaf(top - bottom, v, bottom), c > 3 ? 1 - v : v};   // 大于 3 的是“越小越好”的属性
+    }
+    return r;
+}
+
+static const std::vector<Best> &bestModules(void *rm, const std::string &kind, const char *d, int skip) {
+    static std::map<std::string, std::vector<Best>> known;
+    auto &v = known[kind];
+    if (!v.empty()) return v;
+    v.resize(100000);
+    for (int i = 0; i < 100000; i++) {
+        ModuleRoll r = rollModule(rm, d, skip, i);
+        v[i] = {i, r.n, 0, 1};
+        for (int k = 0; k < r.n; k++) v[i].sum += r.s[k].good, v[i].low = std::min(v[i].low, r.s[k].good);
+    }
+    auto better = [](const Best &a, const Best &b) { return a.n != b.n ? a.n > b.n : a.sum != b.sum ? a.sum > b.sum : a.number < b.number; };
+    std::partial_sort(v.begin(), v.begin() + 100, v.end(), better);
+    v.resize(100);   // 同一栏里不装两个一模一样的，所以多留几个备用
+    v.shrink_to_fit();
+    return v;
+}
+
+// made 是游戏刚生成的科技编号，例如 UP_LASER4#12345。成功时返回同类里属性最高、这一栏还没有的那个
+static const void *bestModule(void *rm, const char *made, Store s, int x, int y, Best &got) {
+    std::string kind(made, strnlen(made, 16));
+    size_t cut = kind.find('#');
+    if (cut == std::string::npos) return nullptr;
+    kind.resize(cut);
+    alignas(8) char id[16] = {0};
+    memcpy(id, kind.data(), cut);
+    auto *d = static_cast<const char *>(G.moduleData(rm, id));
+    auto *base = d ? static_cast<const char *>(G.technology(rm, d + 0x60, false)) : nullptr;
+    if (!base || peek<int>(d, 0x58) < 1 || peek<int>(d, 0x58) > 32 || !peek<void *>(d, 0x50)) return nullptr;
+    int skip = peek<int>(base, kCategory) == 6 || d[0x284] ? 0 : 2;
+    auto start = std::chrono::steady_clock::now();
+    for (auto &b : bestModules(rm, kind, d, skip)) {
+        memset(id, 0, 16);
+        snprintf(id, 16, "%.9s#%05d", kind.c_str(), b.number);
+        bool twin = false;
+        auto *e = static_cast<Element *>(s.items().ptr);
+        for (uint32_t i = 0; i < s.items().size; i++) twin |= !memcmp(e[i].id, id, 16) && (e[i].x != x || e[i].y != y);
+        if (twin) continue;
+        const void *t = G.technology(rm, id, true);
+        ModuleRoll want = rollModule(rm, d, skip, b.number);
+        auto *real = t ? peek<const char *>(t, 0x158) : nullptr;
+        bool same = real && peek<int>(t, 0x160) == want.n;
+        for (int i = 0; same && i < want.n; i++)
+            same = peek<int>(real, i * 12 + 8) == want.s[i].stat && fabsf(peek<float>(real, i * 12) - want.s[i].value) <= 1e-4f * std::max(1.f, fabsf(want.s[i].value));
+        say("模块 %s：%d 条属性，平均 %.1f%%，最低 %.1f%%，%s，用时 %d 毫秒", id, b.n, b.sum / b.n * 100, b.low * 100, same ? "与游戏一致" : "与游戏不一致，改为随机",
+            static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
+        got = b;
+        return same ? t : nullptr;
+    }
+    return nullptr;
 }
 
 // ---------------------------------------------------------------- 修改
@@ -561,6 +660,7 @@ static std::string edit(const Args &a, bool removing) {
     int amount = 0;
     bool hasAmount = num(a, "amount", amount);
     Element e{};
+    Best top{};
     if (cur && curId == idIt->second) {
         if (old.type == 1 && (old.max <= 0 || !chargeable(old))) return fail("这个科技不需要充能，没有数量可改");
         if (!hasAmount || amount < (old.type == 1 ? 0 : 1)) return fail("数量不对");
@@ -582,6 +682,9 @@ static std::string edit(const Args &a, bool removing) {
                 uint64_t seed = static_cast<uint64_t>(arc4random()) << 32 | arc4random();
                 if (ok == 'M' && !(t = G.moduleTech(rm, id, seed, true, false))) return fail("游戏没有生成这个升级模块");
                 e = G.createTech(t, -1);
+                if (ok == 'M' && !n)
+                    if (auto *b = bestModule(rm, e.id, s, x, y, top)) { e = G.createTech(b, -1); break; }
+                top.n = 0;
                 bool twin = false;   // 随机到同一栏里已有的那个就重来
                 for (uint32_t i = 0; i < s.items().size; i++) twin |= !memcmp(static_cast<Element *>(s.items().ptr)[i].id, e.id, 16);
                 if (ok != 'M' || !twin) break;
@@ -612,7 +715,9 @@ static std::string edit(const Args &a, bool removing) {
         return fail(cur && s.find(x, y) ? "游戏拒绝放入，已恢复原物品" : "游戏拒绝放入这个格子");
     }
     say("修改 栏位%d/%d (%d,%d) %s x%d -> %.16s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, now->id, now->amount);
-    return "{\"ok\":true,\"amount\":" + std::to_string(now->amount) + "}";
+    std::string r = "{\"ok\":true,\"amount\":" + std::to_string(now->amount);
+    if (top.n) r += ",\"stats\":" + std::to_string(top.n) + ",\"low\":" + std::to_string(static_cast<int>(top.low * 100 + .5f));
+    return r + "}";
 }
 
 static void unmark(Store s, int x, int y, int type) {

@@ -117,7 +117,7 @@ function drawSide(){
     if((v||s.tech)&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
     const all=v||s.tech?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&!(s.tech&&/_DMG\d+$/.test(i[0]))&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
     const hit=all.filter(i=>i[5]==='1'||i[5]==='M').sort((a,b)=>(a[5]==='M')-(b[5]==='M')||(b[1]===q.value.trim())-(a[1]===q.value.trim())||(v?a[1].length-b[1].length:0)).slice(0,s.tech?200:60)
-    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1]+level(i),el('small',{textContent:`${i[5]==='M'?'升级模块，属性随机':s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
+    found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1]+level(i),el('small',{textContent:`${i[5]==='M'?fits.best?'升级模块，自动取最高属性':'升级模块，属性随机':s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
     const other=v?all.filter(i=>i[5]!=='1'&&i[5]!=='M'):[],mod=s.tech?other.filter(i=>i[3]==='科技模块'):[],item=other.filter(i=>i[5]==='P'&&!mod.includes(i)),tech=other.filter(i=>i[5]==='T')
     const tell=(a,t)=>a.length&&found.append(el('p',{textContent:`“${a[0][1]}”${a.length>1?`等 ${a.length} 件`:''}${t}`}))
     if(s.tech&&v&&!hit.length)found.append(el('p',{textContent:'没有能装在这里的同名科技。清空搜索可查看全部。'}))
@@ -130,7 +130,7 @@ function drawSide(){
   out.push(go,msg);side.replaceChildren(...out)
 }
 async function loadFits(s,key){
-  try{const r=await(await fetch(`/api/fits?choice=${s.choice}&sub=${s.sub}`)).json();if(r.ok&&r.fits.length===items.length)fits[key]=r.fits}catch{}
+  try{const r=await(await fetch(`/api/fits?choice=${s.choice}&sub=${s.sub}`)).json();if(r.ok&&r.fits.length===items.length){fits[key]=r.fits;fits.best=r.best}}catch{}
 }
 async function tune(op,s,args){
   if(busy)return;busy=true
@@ -145,7 +145,7 @@ async function send(op,args){
   const cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
   let r;try{r=await(await fetch(`/api/${op}?${p}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;await poll(true);drawSide()
-  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
+  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?r.stats?`已装上属性最高的一个：${r.stats} 条属性，最低的一条也达到上限的 ${r.low}%`:'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
 }
 async function poll(force){
   if(busy&&!force)return

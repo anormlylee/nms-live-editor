@@ -1,5 +1,6 @@
 // 模拟游戏：导出与真实游戏同名的函数，用来离线测试模块、网页接口和启动程序。
 #include <unistd.h>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -12,12 +13,13 @@ enum eInventoryChoice { IC = 99 };
 enum eShipClass { SC = 99 };
 enum eFrontendPage { FP = 99 };
 enum eVehicleType { VT = 99 };
+enum eCurve { CV = 99 };
 template <unsigned long N> struct TkID { char s[N / 8]; };
 template <int N, class T> struct cTkFixedString { T s[N]; };
 struct cGcInventoryHandle { void *store; int choice, sub; };
 struct cGcInventoryIndex { int x, y; };
 struct cGcInventoryElement { char id[16]; int x, y, amount; float damage; int max, type; char a, inst, pad[6]; };
-struct cGcTechnology { const char *id; int charge, choice; char gap[0x194 - 16]; int category; char gap2[0x2C6 - 0x198]; bool chargeable; };
+struct cGcTechnology { const char *id; int charge, choice; char gap[0x158 - 16]; void *stats; int count; char gap1[0x194 - 0x164]; int category; char gap2[0x2C6 - 0x198]; bool chargeable; };
 struct cTkSeed { unsigned long long v; bool ok; };
 struct Special { int x, y, t; };
 struct Vec { uint32_t cap, size; void *p; };
@@ -80,18 +82,42 @@ struct cGcRealityManager {
     X const void *LookupProductByID(TkID<128> const &) const;
     X const void *LookupSubstanceByID(TkID<128> const &) const;
     X const void *LookupTechnologyByID(TkID<128> const &, bool) const;
+    X const void *LookupProceduralTechDataByID(TkID<128> const &) const;
     X int LookupDeployTechCategoryFromProduct(TkID<128> const &);
     X const void *LookupDeployTechnologyFromProduct(TkID<128> const &, cTkSeed, bool);
 };
 static bool in(const char *s, std::vector<const char *> v) { for (auto *i : v) if (!strcmp(i, s)) return true; return false; }
-const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT", "U_LASER1", "WEAP_INV_TOKEN", "SUBFUEL"}) ? this : nullptr; }
+const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT", "U_LASER1", "U_ODD1", "WEAP_INV_TOKEN", "SUBFUEL"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupSubstanceByID(TkID<128> const &i) const { return in(i.s, {"FUEL1", "LAND1", "OXYGEN"}) ? this : nullptr; }
-const void *cGcRealityManager::LookupTechnologyByID(TkID<128> const &i, bool) const { for (auto &t : kTech) if (!strcmp(t.id, i.s)) return &t; return nullptr; }
-int cGcRealityManager::LookupDeployTechCategoryFromProduct(TkID<128> const &i) { return strcmp(i.s, "U_LASER1") ? 18 : 3; }
+int cGcRealityManager::LookupDeployTechCategoryFromProduct(TkID<128> const &i) { return in(i.s, {"U_LASER1", "U_ODD1"}) ? 3 : 18; }
 const void *cGcRealityManager::LookupDeployTechnologyFromProduct(TkID<128> const &i, cTkSeed s, bool b) {
-    if (!s.ok || b || strcmp(i.s, "U_LASER1")) return nullptr;
-    static int n = 0; auto *id = static_cast<char *>(malloc(16)); snprintf(id, 16, "UP_LASER1#%05llu", n++ < 2 ? 7 : s.v % 99999 + 1);   // 头两次故意给同一个
-    auto *t = new cGcTechnology{id, 100, 3}; t->category = 3; return t; }
+    if (!s.ok || b || !in(i.s, {"U_LASER1", "U_ODD1"})) return nullptr;
+    static int n = 0; auto *id = static_cast<char *>(malloc(16)); snprintf(id, 16, "%s#%05llu", strcmp(i.s, "U_ODD1") ? "UP_LASER1" : "UP_ODD1", n++ < 2 ? 7 : s.v % 99999 + 1);   // 头两次故意给同一个
+    return LookupTechnologyByID(*reinterpret_cast<TkID<128> *>(id), true); }
+// 模块模板与生成，按真实游戏的反汇编写成；UP_ODD1 故意少一条属性，用来验证“对不上就改为随机”
+struct Level { int stat; float top, bottom; int curve; bool sure; };
+static Level kLevels[] = {{11, 30, 10, 2, false}, {12, 1.1f, 1.5f, 0, true}, {13, .5f, .9f, 5, false}};
+struct Template { char a[0x50]; Level *levels; int n; int pad; char base[16]; int b, most, least, grade, curve; char c[0x200]; bool product; };
+static_assert(offsetof(Template, curve) == 0x80 && offsetof(Template, product) == 0x284, "");
+static Template kTemplate = {{}, kLevels, 3, 0, "LASER", 0, 2, 1, 3, 1, {}, false};
+struct cTkCurveFunction { X static float Calculate(float, eCurve); };
+float cTkCurveFunction::Calculate(float x, eCurve c) { return c == 1 ? x * x : c == 2 ? 1 - (1 - x) * (1 - x) : x; }
+X char gGcPlayerGlobals[0x2000];
+const void *cGcRealityManager::LookupProceduralTechDataByID(TkID<128> const &i) const { return strncmp(i.s, "UP_", 3) ? nullptr : &kTemplate; }
+static cGcTechnology *generate(const char *id) {
+    struct Bonus { float v; int level, stat; };
+    unsigned a = atoi(strchr(id, '#') + 1); a ^= a >> 16; a ^= 61; a *= 9; a ^= a >> 4; a *= 0x1B873593u; a ^= a >> 15;
+    unsigned long long st = (unsigned long long)(a ^ __builtin_rotateright32(a, 16)) << 32 | (a > 1 ? a : 1);
+    auto rnd = [&] { st = (st & 0xFFFFFFFF) * 0x5A76F899 + (st >> 32); return (unsigned)st; };
+    auto cv = [](unsigned r, int c) { static const char m[] = {0, 1, 1, 1, 2, 2, 2}; return cTkCurveFunction::Calculate((float)(r / 4294967295.0), (eCurve)m[c]); };
+    rnd(); rnd(); int n = 1 + (int)(kTemplate.least + cv(rnd(), kTemplate.curve) * (kTemplate.most - kTemplate.least) + .5f);
+    Level *l[] = {kLevels + 1, kLevels, kLevels + 2}; if ((unsigned long long)rnd() * 2 >> 32 == 0) { Level *k = l[1]; l[1] = l[2]; l[2] = k; }
+    if (strstr(id, "ODD")) n--;
+    auto *b = new Bonus[4]; for (int i = 0; i < n; i++) b[i] = {l[i]->bottom + (l[i]->top - l[i]->bottom) * cv(rnd(), l[i]->curve), 4, l[i]->stat};
+    auto *t = new cGcTechnology{strdup(id), 100, 3}; t->stats = b; t->count = n; t->category = 3; return t; }
+const void *cGcRealityManager::LookupTechnologyByID(TkID<128> const &i, bool make) const {
+    for (auto &t : kTech) if (!strcmp(t.id, i.s)) return &t;
+    return make && strchr(i.s, '#') ? generate(i.s) : nullptr; }
 static char gs[0x300000], sim[0x260000];
 struct cGcSimulation;
 struct cGcFrontendManager { X bool IsInventoryPageValidToAccess(eFrontendPage) const; };
@@ -141,6 +167,7 @@ int main(int argc, char **argv) {
     printf("附加库=%s\n", getenv("DYLD_INSERT_LIBRARIES") ?: ""); fflush(stdout);
     if (argc > 1 && !strcmp(argv[1], "exit")) return 0;
     gApplication.data = gs;
+    static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
     for (auto &r : S) for (auto &s : r) init(s);

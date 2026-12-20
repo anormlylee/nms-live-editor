@@ -3,7 +3,7 @@ import array, bisect, os, re, subprocess, sys, tempfile
 
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = set(re.findall(r'"(_Z\w+|gApplication)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)

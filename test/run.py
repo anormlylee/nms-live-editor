@@ -150,6 +150,9 @@ try:
     rs = [post("set", 3, 1, x, y, id="U_LASER1") for x, y in spots]; got = [item(3, 1, x, y) for x, y in spots]
     ok("直接装升级模块，两个属性不同", all(r["ok"] for r in rs) and all(g["id"].startswith("UP_LASER1#") and g["type"] == 1 and g["installed"] and not g["damage"] for g in got) and got[0]["id"] != got[1]["id"], (rs, got))
     ok("模块装不进别的科技栏", not post("set", 5, 1, 9, 0, id="U_LASER1")["ok"])
+    ok("自动取最高属性", all(r["stats"] == 3 and r["low"] >= 90 for r in rs), rs)
+    r = post("set", 3, 1, *spots[0], id="U_LASER1", seen=got[0]["id"]); ok("重装同一个模块仍是最高的那个", r["ok"] and item(3, 1, *spots[0])["id"] == got[0]["id"], r)
+    r = post("set", 3, 1, *spots[0], id="U_ODD1", seen=got[0]["id"]); ok("算法对不上时改为随机，不谎称最高", r["ok"] and "stats" not in r and "与游戏不一致" in log(), r)
     for x, y in spots: post("remove", 3, 1, x, y)
     # 充能与修复
     ok("区分要不要充能", item(1, -1, 0, 0)["charge"] and not item(1, -1, 2, 0)["charge"] and item(1, -1, 2, 0)["max"] == 100 and not item(0, -1, 0, 0)["charge"])
