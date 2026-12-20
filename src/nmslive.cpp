@@ -146,9 +146,11 @@ static struct {
     int (*vehicleType)(void *);
     const char *(*vehicleName)(void *, int);
     unsigned (*award[3])(void *, int);   // 发放货币、纳米星团、水银
+    char *playState, *menuState;   // 两种程序状态的类型标记：正在游玩、选存档界面
     char *steamUpdate;       // 每帧更新所在的函数
 } G;
 static const int kMoney = 0x894;   // 玩家数据里三种货币的位置，依次是货币、纳米星团、水银，都是无符号 32 位
+static const int kState = 0x10;    // 程序对象里“当前状态”的位置
 static const int kStats = 209, kStatBase = 0x18C, kStatFlag = 0x2CF;   // 后两个是科技资料里显示属性时用到的位置
 static const int kAnyShipClass = 12, kChargeable = 0x2C6, kCategory = 0x194, kNoCategory = 18;   // 中间两个是科技资料里“需要充能”和“类别”的位置
 static int gPlayerOffset = 0xAAD0, gInventoryOffset = 0x8F8, gToolOffset = 0x2AFCF0, gVehicleOffset = 0xDF160;
@@ -180,7 +182,7 @@ static void resolve() {
         out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
         return p;
     };
-    void *gsUpdate, *psUpdate, *isFull, *add, *subIndex, *statPage;
+    void *gsUpdate, *psUpdate, *isFull, *add, *subIndex, *statPage, *quitting;
     get(G.app, "gApplication");
     get(G.gameState, "_ZN14cGcApplication12GetGameStateEv");
     get(G.reality, "_ZN14cGcApplication17GetRealityManagerEv");
@@ -228,6 +230,9 @@ static void resolve() {
     get(G.award[0], "_ZN14cGcPlayerState10AwardUnitsEi");
     get(G.award[1], "_ZN14cGcPlayerState12AwardNanitesEi");
     get(G.award[2], "_ZN14cGcPlayerState13AwardSpecialsEi");
+    get(G.playState, "_ZTV29cGcApplicationSimulationState");
+    get(G.menuState, "_ZTV35cGcApplicationGameModeSelectorState");
+    get(quitting, "_ZNK14cGcApplication24IsSimulationShuttingDownEv");
     get(subIndex, "_ZNK14cGcPlayerState36GetCurrentInventorySubIndexForChoiceE16eInventoryChoice");
     get(G.steamUpdate, "_ZN19cTkUserServiceSteam6UpdateEf");
     get(gsUpdate, "_ZN12cGcGameState6UpdateEf");
@@ -278,6 +283,8 @@ static void resolve() {
 
     for (int i = 0; i < 3; i++)
         if (!contains(reinterpret_cast<void *>(G.award[i]), 0x2C / 4, 0xB9400000 | (kMoney / 4 + i) << 10 | 8)) gProblem = "货币的位置对不上";
+
+    if (!contains(quitting, 0x10 / 4, 0xF9400000 | kState / 8 << 10 | 8)) gProblem = "程序状态的位置对不上";
 
     gToolOffset = pairOffset(subIndex, 0x64 / 4);
     void *pv = reinterpret_cast<void *>(G.pageValid);
@@ -426,6 +433,78 @@ static bool chargeable(const Element &e) {
     return t ? known[id] = t[kChargeable] != 0 : false;
 }
 
+// ---------------------------------------------------------------- 锁定数量
+struct Lock {
+    int choice, sub;
+    Element e;      // 锁定的物品，数量就是要保持的数量
+    bool verify;    // 离开过游玩画面或栏位暂时不可用：回来后先确认还是原来那件
+};
+static std::vector<Lock> gLocks;   // 只在游戏线程里读写
+
+static Lock *lockAt(int choice, int sub, int x, int y) {
+    for (auto &l : gLocks)
+        if (l.choice == choice && l.sub == sub && l.e.x == x && l.e.y == y) return &l;
+    return nullptr;
+}
+static bool unlock(int choice, int sub, int x, int y, const char *why) {
+    Lock *l = lockAt(choice, sub, x, y);
+    if (!l) return false;
+    say("解除锁定 栏位%d/%d (%d,%d) %.16s：%s", choice, sub, x, y, l->e.id, why);
+    gLocks.erase(gLocks.begin() + (l - gLocks.data()));
+    return true;
+}
+static bool inState(const char *type) {
+    auto *now = *reinterpret_cast<char ***>(static_cast<char *>(G.app) + kState);
+    return now && *now == type + 0x10;
+}
+static char *playing() {   // 正在游玩时返回背包；菜单、读档、星图和死亡画面里返回空
+    char *inv = inState(G.playState) ? inventory() : nullptr;
+    if (!inv) return nullptr;
+    Store suit{G.store(inv, 0, -1)};
+    return suit.p && suit.sane() && suit.width() >= 2 ? inv : nullptr;
+}
+// 把锁定的格子补满。返回空串表示正常，否则是必须解除锁定的原因
+static std::string refill(char *inv, Lock &l) {
+    Handle h;
+    Store s;
+    if (!locate(inv, l.choice, l.sub, h, s).empty()) { l.verify = true; return ""; }   // 比如离货船太远，先放着
+    int x = l.e.x, y = l.e.y;
+    if (x >= s.width() || y >= s.height() || !s.valid(x, y)) return "格子已经不在了";
+    Element *cur = s.find(x, y);
+    bool same = cur && cur->type == l.e.type && !memcmp(cur->id, l.e.id, 16);
+    if (same && !l.verify && cur->amount >= l.e.amount) return "";
+    if (cur && !same) return "格子里换成了别的物品";
+    if (!cur && l.verify) return "回来后格子里已经没有这件物品";
+    l.verify = false;
+    Element e = cur ? *cur : l.e;   // 用光后格子会被游戏清空，按原样放回
+    int cap = G.slotMax(s.p, &e);
+    if (cap > e.amount || !cur) {
+        if (cap > 0) e.amount = cap;
+        G.setElement(inv, &h, &e);
+        cur = s.find(x, y);
+        if (!cur || memcmp(cur->id, e.id, 16) || cur->amount < e.amount) return "游戏没有接受补满";
+    }
+    l.e = *cur;
+    return "";
+}
+static void keepLocked() {   // 每帧执行
+    if (gLocks.empty() || !gProblem.empty()) return;
+    if (inState(G.menuState)) {   // 回到选存档界面：下一个进的可能是别的存档
+        say("回到选存档界面，解除全部 %zu 处锁定", gLocks.size());
+        gLocks.clear();
+        return;
+    }
+    char *inv = playing();
+    for (size_t i = 0; i < gLocks.size();) {
+        Lock &l = gLocks[i];
+        std::string why;
+        if (inv) why = refill(inv, l);
+        else l.verify = true;
+        if (why.empty()) i++;
+        else unlock(l.choice, l.sub, l.e.x, l.e.y, why.c_str());
+    }
+}
+
 static std::string dumpStore(Store s, int choice, int sub, const std::string &name) {
     char b[256];
     snprintf(b, sizeof b, ",\"choice\":%d,\"sub\":%d,\"tech\":%s,\"w\":%d,\"h\":%d,\"cap\":%d,\"grade\":%d,\"limit\":%d,\"slots\":[",
@@ -442,9 +521,10 @@ static std::string dumpStore(Store s, int choice, int sub, const std::string &na
     r += "],\"items\":[";
     auto *e = static_cast<Element *>(s.items().ptr);
     for (uint32_t i = 0; i < s.items().size; i++) {
-        snprintf(b, sizeof b, ",\"x\":%d,\"y\":%d,\"amount\":%d,\"max\":%d,\"type\":%d,\"damage\":%.3f,\"installed\":%s,\"charge\":%s}",
+        snprintf(b, sizeof b, ",\"x\":%d,\"y\":%d,\"amount\":%d,\"max\":%d,\"type\":%d,\"damage\":%.3f,\"installed\":%s,\"charge\":%s,\"locked\":%s}",
                  e[i].x, e[i].y, e[i].amount, e[i].max, e[i].type, e[i].damage == e[i].damage ? e[i].damage : 0.f,
-                 e[i].installed ? "true" : "false", e[i].type == 1 && e[i].max > 0 && chargeable(e[i]) ? "true" : "false");
+                 e[i].installed ? "true" : "false", e[i].type == 1 && e[i].max > 0 && chargeable(e[i]) ? "true" : "false",
+                 lockAt(choice, sub, e[i].x, e[i].y) ? "true" : "false");
         r += (i ? ",{\"id\":" : "{\"id\":") + quote(e[i].id, 16) + b;
     }
     return r + "]}";
@@ -507,7 +587,7 @@ static std::string readState() {
     }
     r += "],\"money\":[";
     for (int i = 0; i < 3; i++) r += (i ? "," : "") + std::to_string(money()[i]);
-    return r + "]}";
+    return r + "],\"locks\":true}";
 }
 
 // ---------------------------------------------------------------- 物品能放在哪里
@@ -786,6 +866,7 @@ static std::string edit(const Args &a, bool removing) {
         if (!cur) return fail("格子本来就是空的");
         G.removeElement(inv, &h, &old);
         if (s.find(x, y)) return fail("游戏没有移除这件物品");
+        unlock(choice, sub, x, y, "在面板里移除了物品");
         say("移除 栏位%d/%d (%d,%d) %s x%d", choice, sub, x, y, curId.c_str(), old.amount);
         return "{\"ok\":true}";
     }
@@ -798,6 +879,7 @@ static std::string edit(const Args &a, bool removing) {
     if (cur && curId == idIt->second) {
         if (old.type == 1 && (old.max <= 0 || !chargeable(old))) return fail("这个科技不需要充能，没有数量可改");
         if (!hasAmount || amount < (old.type == 1 ? 0 : 1)) return fail("数量不对");
+        if (lockAt(choice, sub, x, y)) return fail("这一格的数量已锁定，解除锁定后才能改");
         e = old;
         int cap = old.type == 1 ? old.max : G.slotMax(s.p, &old);
         e.amount = cap > 0 && amount > cap ? cap : amount;
@@ -918,6 +1000,36 @@ static std::string setMoney(const Args &a) {
     static const char *const names[] = {"货币", "纳米星团", "水银"};
     say("修改 %s %u -> %u", names[kind], old, want);
     return "{\"ok\":true,\"value\":" + std::to_string(want) + "}";
+}
+
+// 锁定：on=1 锁定一格并立刻补满，on=0 解除
+static std::string setLock(const Args &a) {
+    int choice, sub, x, y, on;
+    if (!num(a, "choice", choice) || !num(a, "sub", sub) || !num(a, "x", x) || !num(a, "y", y)) return fail("栏位参数不对");
+    if (!num(a, "on", on) || (on != 0 && on != 1)) return fail("锁定参数不对");
+    if (!on) return unlock(choice, sub, x, y, "在面板里解除") ? "{\"ok\":true}" : fail("这一格没有锁定");
+    char *inv = playing();
+    if (!inv) return fail("现在不在游玩画面，回到游戏里再锁定");
+    if (techOnly(choice)) return fail("科技栏不能锁定数量");
+    Handle h;
+    Store s;
+    std::string why = locate(inv, choice, sub, h, s);
+    if (!why.empty()) return fail(why);
+    if (x < 0 || y < 0 || x >= s.width() || y >= s.height() || !s.valid(x, y)) return fail("这个格子还没解锁");
+    Element *cur = s.find(x, y);
+    if (!cur) return fail("空格子不能锁定");
+    if (cur->type == 1) return fail("科技不能锁定数量");
+    auto seen = a.find("seen");
+    if (seen != a.end() && seen->second != std::string(cur->id, strnlen(cur->id, 16))) return fail("格子里的物品已经变了，请看最新画面再改");
+    if (!lockAt(choice, sub, x, y)) {
+        int old = cur->amount;
+        Lock l{choice, sub, *cur, true};   // true：第一次一定会按上限补满
+        why = refill(inv, l);
+        if (!why.empty()) return fail(why);
+        gLocks.push_back(l);
+        say("锁定 栏位%d/%d (%d,%d) %.16s x%d -> x%d", choice, sub, x, y, l.e.id, old, l.e.amount);
+    }
+    return "{\"ok\":true,\"amount\":" + std::to_string(lockAt(choice, sub, x, y)->e.amount) + "}";
 }
 
 // 修复：给出 x、y 修一格，all=1 修整栏，不扣材料。增压：on=1/0，给出 x、y 改一格，all=1 改整栏。扩格：count=几格，或 all=1 开到上限
@@ -1078,15 +1190,15 @@ static void handle(int fd) {
     if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
-    bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money";
+    bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
     bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls";
-    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend || cash))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : cash ? setMoney(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -1130,6 +1242,7 @@ static void onFrame() {
         std::thread(serve).detach();
     }
     pump();
+    keepLocked();
 }
 
 static void my_RunCallbacks() {

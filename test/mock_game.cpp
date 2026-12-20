@@ -143,7 +143,13 @@ struct cGcFrontendPageFunctions { X static void DoTechStatSection(cGcTechnology 
 void cGcFrontendPageFunctions::GetFreighterStorageInventories(TkStd::TkVectorExtention<eInventoryChoice, TkStd::DefaultConfig<-1>, TkStd::tk_vector<eInventoryChoice, -1, TkStd::null_stack_buffer>> &v) {
     if (!v.p) { v.p = static_cast<int *>(malloc(64)); v.cap = 16; }
     v.p[v.size++] = 12; v.p[v.size++] = 15; }   // 建了 0 号和 3 号贮藏箱
-struct cGcApplication { char pad[0x38]; void *data; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); };
+// 程序状态：只有类型标记有用
+struct __attribute__((visibility("default"))) cGcApplicationSimulationState { virtual void a(); }; void cGcApplicationSimulationState::a() {}
+struct __attribute__((visibility("default"))) cGcApplicationGameModeSelectorState { virtual void a(); }; void cGcApplicationGameModeSelectorState::a() {}
+struct cGcApplicationLocalLoadState { virtual void a(); }; void cGcApplicationLocalLoadState::a() {}
+static cGcApplicationSimulationState playState; static cGcApplicationGameModeSelectorState menuState; static cGcApplicationLocalLoadState loadState;
+struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); };
+bool cGcApplication::IsSimulationShuttingDown() const { return false; }
 cGcGameState *cGcApplication::GetGameState() { return reinterpret_cast<cGcGameState *>(gs); }
 cGcSimulation *cGcApplication::GetSimulation() { return reinterpret_cast<cGcSimulation *>(sim); }
 cGcRealityManager *cGcApplication::GetRealityManager() { return reinterpret_cast<cGcRealityManager *>(gs); }
@@ -175,11 +181,21 @@ void cTkUserServiceSteam::Update(float) { SteamAPI_RunCallbacks(); n++; }
 X void crashHandlerLike(volatile int *n) { for (int i = 0; i < 4; i++) { SteamAPI_RunCallbacks(); ++*n; } }
 static void put(int c, int s, const char *id, int x, int y, int n, int max, int type) {
     cGcInventoryElement e{}; strcpy(e.id, id); e.x = x; e.y = y; e.amount = n; e.max = max; e.type = type; e.inst = 1; pick(c, s)->Add(e); }
+// 测试用：执行命令文件里的动作，做完删掉文件。use 扣数量（扣光就清空格子），swap 换成别的物品，state 切换程序状态
+static void obey() {
+    static std::string path = std::string(getenv("HOME") ?: ".") + "/cmd"; FILE *f = fopen(path.c_str(), "r"); if (!f) return;
+    char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
+    while (fscanf(f, "%15s %d %d %d %d %d %15s", op, &c, &s, &x, &y, &n, id) == 7) {
+        if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
+        auto *e = find(pick(c, s), x, y); if (!e) continue;
+        if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
+        else if ((e->amount -= n) <= 0) inv->RemoveFromInventory({nullptr, c, s}, *e); }
+    fclose(f); unlink(path.c_str()); }
 int main(int argc, char **argv) {
     for (int i = 0; i < argc; i++) printf("参数[%d]=%s\n", i, argv[i]);
     printf("附加库=%s\n", getenv("DYLD_INSERT_LIBRARIES") ?: ""); fflush(stdout);
     if (argc > 1 && !strcmp(argv[1], "exit")) return 0;
-    gApplication.data = gs;
+    gApplication.data = gs; gApplication.state = &playState;
     static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
@@ -198,5 +214,5 @@ int main(int argc, char **argv) {
     static Special b1[] = {{6, 0, 3}, {7, 0, 0}, {6, 0, 4}}, b0[] = {{8, 0, 3}}; S[4][1].sp = {3, 3, b1}; S[4][0].sp = {1, 1, b0};
     T[0].Add({"LASER", 0, 0, 11, 0, 200, 1}); T[1].Add({"LASER", 0, 0, 1, 0, 200, 1});   // T[1] 是手上这把的旧副本
     cTkUserServiceSteam u{}; volatile int junk = 0;
-    for (;;) { u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
+    for (;;) { obey(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

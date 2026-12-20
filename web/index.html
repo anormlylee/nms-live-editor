@@ -28,6 +28,7 @@ main{overflow:auto;padding:18px}
 .slot span{font-size:12px;white-space:nowrap;color:var(--dim);font-variant-numeric:tabular-nums}
 .t0{border-left-color:var(--sub)}.t1{border-left-color:var(--tech)}.t2{border-left-color:var(--prod)}
 .slot.bonus{box-shadow:inset 0 0 0 1px var(--hot)}.slot.broken span{color:var(--bad)}
+.slot.kept{background:#3a2f1a}.slot.kept span{color:var(--hot)}
 .slot.locked{visibility:hidden}.slot[aria-pressed=true]{outline:2px solid var(--hot)}
 aside{border-left:1px solid var(--line);padding:18px;overflow:auto;display:flex;flex-direction:column;gap:12px}
 aside p{margin:0;color:var(--dim)}aside h3{margin:0;font-size:16px}
@@ -60,6 +61,7 @@ const tag=s=>`${s.choice}/${s.sub}/${state.groups.find(g=>g.stores.includes(stor
 const boosted=s=>!!store(s)?.special.some(v=>v[0]===s.x&&v[1]===s.y&&v[2]===4)
 const broken=s=>{const i=at(s);return i?.type===1&&i.damage>0||!!store(s)?.special.some(v=>v[0]===s.x&&v[1]===s.y&&(v[2]===0||v[2]===3))}
 const store=s=>state?.groups.flatMap(g=>g.stores).find(t=>t.choice===s.choice&&t.sub===s.sub)
+const locked=s=>!!at(s)?.locked
 const at=s=>store(s)?.items.find(i=>i.x===s.x&&i.y===s.y)
 
 function drawNav(){
@@ -103,10 +105,10 @@ function drawMain(){
     const rows=Math.ceil((s.slots.lastIndexOf(1)+1)/s.w)   // 末尾整行未解锁的不画
     for(let y=0;y<rows;y++)for(let x=0;x<s.w;x++){
       const i=it.get(x+','+y),me={choice:s.choice,sub:s.sub,x,y},k=boosted(me),bad=broken(me)
-      const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k?' bonus':'')+(bad?' broken':'')+(s.slots[y*s.w+x]?'':' locked'),
+      const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k?' bonus':'')+(bad?' broken':'')+(i?.locked?' kept':'')+(s.slots[y*s.w+x]?'':' locked'),
         onclick(){sel=me;pick=null;draw();drawSide()}})
-      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',(i?name(i.id):'空格子')+(k?'，增压':'')+(bad?'，已损坏':''))
-      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:bad?'损坏':i.type===1?i.charge?Math.round(i.amount/i.max*100)+'%':'':i.amount}))
+      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',(i?name(i.id):'空格子')+(k?'，增压':'')+(bad?'，已损坏':'')+(i?.locked?'，数量已锁定':''))
+      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:bad?'损坏':i.type===1?i.charge?Math.round(i.amount/i.max*100)+'%':'':i.amount+(i.locked?' 已锁定':'')}))
       else if(bad)b.append(el('b',{textContent:'损坏的格子'}),el('span',{textContent:'待修复'}))
       grid.append(b)}
     return[el('h2',{textContent:`${s.name}　已用 ${s.items.length} / 已开 ${open} 格${s.limit?`，上限 ${s.limit} 格`:''}${s.tech?`，增压 ${hot} 格`:''}`}),...(bar.children.length?[bar]:[]),grid]}))
@@ -120,12 +122,15 @@ function drawSide(){
   const out=[el('h3',{textContent:cur?name(cur.id):'空格子'}),el('p',{textContent:cur?cur.id:`${s.name}，第 ${sel.y+1} 行第 ${sel.x+1} 列`})]
   if(broken(sel))out.push(el('button',{className:'go',textContent:cur?'修复':'修复这一格',onclick(){send('repair',{})}}))
   if(cur?.type===1&&!cur.charge)out.push(el('p',{textContent:'这个科技不需要充能。'}))
-  if(cur&&(cur.type!==1||cur.charge)){
+  const free=cur&&cur.type!==1&&!s.tech&&state.locks
+  if(cur?.locked)out.push(el('p',{textContent:`数量锁定在 ${cur.amount}，用掉会立刻补满。`}),el('button',{textContent:'解除锁定',onclick(){send('lock',{on:0})}}))
+  if(cur&&!cur.locked&&(cur.type!==1||cur.charge)){
     const n=el('input',{type:'number',min:cur.type===1?0:1,max:cur.max,value:cur.amount})
     n.onkeydown=e=>{if(e.key==='Enter')send('set',{id:cur.id,amount:n.value})}
     out.push(el('label',{},cur.type===1?`充能，最多 ${cur.max}`:`数量，最多 ${cur.max}`,n),
       el('div',{className:'row'},el('button',{className:'go',textContent:'修改数量',onclick(){send('set',{id:cur.id,amount:n.value})}}),
         el('button',{textContent:'加满',onclick(){send('set',{id:cur.id,amount:cur.max})}})))
+    if(free)out.push(el('button',{textContent:'锁定数量（保持最大）',onclick(){send('lock',{on:1})}}))
   }
   if(cur)out.push(el('button',{className:'del',textContent:cur.type===1?'移除科技':'移除物品',onclick(){
     if(cur.type!==1||confirm(`确定移除科技“${name(cur.id)}”？`))send('remove',{})}}))
@@ -177,7 +182,7 @@ async function send(op,args){
   const top=roll?.stats[0].slice(0,2).join(' ').replace(/<[^>]*>/g,''),cur=at(sel),p=new URLSearchParams({...sel,seen:cur?cur.id:'',...args})
   let r;try{r=await(await fetch(`/api/${op}?${p}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;await poll(true);drawSide()
-  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?args.roll?`已装上，${top} 最高`:'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
+  const m=$('msg');if(m){m.className=r.ok?'good':'bad';m.textContent=r.ok?(op==='remove'?'已移除':op==='repair'?'已修好，没有消耗材料':op==='lock'?(args.on?`已锁定，数量保持在 ${r.amount}`:'已解除锁定'):op==='boost'?(args.on?'已设为增压':'已取消增压'):at(sel)?.type===1&&!at(sel).charge?args.roll?`已装上，${top} 最高`:'已装上':`已生效${r.amount>0?'，现在是 '+r.amount:''}`):r.error}
 }
 async function poll(force){
   if(busy&&!force)return
@@ -185,7 +190,7 @@ async function poll(force){
   $('link').className=r.ok?'on':'';$('link').textContent=r.ok?'已连接游戏':'未连接'
   if(t===last)return;last=t
   if(!r.ok){state=null;sel=null;fits={};$('nav').replaceChildren();$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
-  const mark=()=>sel&&at(sel)?.id+(broken(sel)?'!':''),was=state&&mark();state=r;if(sel&&!store(sel))sel=null;draw()
+  const mark=()=>sel&&at(sel)?.id+(broken(sel)?'!':'')+(locked(sel)?'锁':''),was=state&&mark();state=r;if(sel&&!store(sel))sel=null;draw()
   const now=mark();if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }
 fetch('/items.json').then(r=>r.json()).then(j=>{items=j;byId=new Map(j.map(i=>[i[0],i]));last='';poll()})

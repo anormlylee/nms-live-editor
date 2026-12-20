@@ -174,6 +174,36 @@ try:
     ok("整栏修复：清走占位零件，保留增压", tune("repair", 4, 1, all=1)["count"] == 2 and store(4, 1)["special"] == [[6, 0, 4]] and item(4, 1, 6, 0) is None and item(4, 1, 2, 1))
     ok("清走其他飞船的占位零件", tune("repair", 4, 0, all=1)["count"] == 1 and store(4, 0)["special"] == [] and item(4, 0, 8, 0) is None)
     ok("没有损坏时说明", "没有损坏" in tune("repair", 5, 0, x=6, y=0)["error"] and "没有需要修复" in tune("repair", 5, 0, all=1)["error"] and not tune("repair", 5, 0, x=99, y=0)["ok"])
+    # 锁定数量
+    def game(*lines):   # 让模拟游戏在同一帧里执行这些动作，等它做完并补满
+        open(T + "/cmd.tmp", "w").write("".join(" ".join(map(str, (l + (0, -1, 0, 0, 0, "-")[len(l) - 1:]))) + "\n" for l in lines)); os.rename(T + "/cmd.tmp", T + "/cmd")
+        for _ in range(500):
+            if not os.path.exists(T + "/cmd"): break
+            time.sleep(.01)
+        else: raise SystemExit("模拟游戏没有执行动作")
+        f = json.loads(http("/api/status")[1])["frames"]
+        while json.loads(http("/api/status")[1])["frames"] < f + 2: time.sleep(.01)
+    lock = lambda c, n, x, y, on=1, **k: post("lock", c, n, x, y, on=on, **k)
+    has = lambda c, n, x, y: (lambda i: i and (i["id"], i["amount"], i["locked"]))(item(c, n, x, y))
+    for x, id, n in ((0, "FUEL1", 30), (1, "CASING", 3), (2, "OXYGEN", 40), (3, "LAND1", 50), (4, "LAND1", 60)): post("remove", 0, -1, x, 5); post("set", 0, -1, x, 5, id=id, amount=n)
+    r = lock(0, -1, 0, 5, seen="FUEL1"); ok("锁定后立刻补满", r == {"ok": True, "amount": 9999} and has(0, -1, 0, 5) == ("FUEL1", 9999, True) and has(0, -1, 4, 5) == ("LAND1", 60, False), r)
+    lock(0, -1, 1, 5); game(("use", 0, -1, 0, 5, 500), ("use", 0, -1, 1, 5, 1), ("use", 0, -1, 4, 5, 10))
+    ok("扣减后立刻补满，没锁定的不管", has(0, -1, 0, 5) == ("FUEL1", 9999, True) and has(0, -1, 1, 5) == ("CASING", 10, True) and has(0, -1, 4, 5) == ("LAND1", 50, False))
+    before = item(0, -1, 0, 5); game(("use", 0, -1, 0, 5, 99999)); ok("一次用光也会放回同一格", item(0, -1, 0, 5) == before, item(0, -1, 0, 5))
+    ok("锁定时不能改数量", "已锁定" in post("set", 0, -1, 0, 5, id="FUEL1", amount=5)["error"] and has(0, -1, 0, 5)[1] == 9999)
+    ok("重复锁定不出错", lock(0, -1, 0, 5)["ok"] and lock(0, -1, 0, 5, 0)["ok"] and not lock(0, -1, 0, 5, 0)["ok"])
+    game(("use", 0, -1, 0, 5, 9)); ok("解除后照常扣减", has(0, -1, 0, 5) == ("FUEL1", 9990, False))
+    game(("swap", 0, -1, 1, 5, 4, "ANTIMATTER")); ok("格子换成别的物品时解除锁定，不覆盖", has(0, -1, 1, 5) == ("ANTIMATTER", 4, False))
+    lock(0, -1, 2, 5); ok("在面板里移除物品会解除锁定", post("remove", 0, -1, 2, 5)["ok"] and (game(), item(0, -1, 2, 5))[1] is None)
+    ok("飞船和贮藏箱也能锁定，互不影响", lock(4, 1, 2, 1)["amount"] == 9999 and lock(15, -1, 1, 0)["amount"] == 9999 and (game(("use", 4, 1, 2, 1, 7), ("use", 15, -1, 1, 0, 7)), 1)[1] and has(4, 1, 2, 1)[1:] == has(15, -1, 1, 0)[1:] == (9999, True))
+    lock(0, -1, 3, 5); lock(0, -1, 4, 5); game(("state", 0, -1, 0, 0, 1), ("use", 0, -1, 3, 5, 100), ("use", 0, -1, 4, 5, 99999))
+    ok("读档时不补", has(0, -1, 3, 5)[1] == 9899 and item(0, -1, 4, 5) is None and not lock(0, -1, 0, 5)["ok"])
+    game(("state", 0, -1, 0, 0, 0)); ok("读档后还是原来那件就继续锁定，没有了就解除，不凭空放入", has(0, -1, 3, 5) == ("LAND1", 9999, True) and item(0, -1, 4, 5) is None)
+    game(("state", 0, -1, 0, 0, 2), ("use", 0, -1, 3, 5, 5)); game(("state", 0, -1, 0, 0, 0))
+    ok("回到选存档界面后全部解除", has(0, -1, 3, 5) == ("LAND1", 9994, False) and not has(4, 1, 2, 1)[2] and "解除全部" in log())
+    for name, r in {"拒绝锁定空格子": lock(0, -1, 2, 5), "拒绝锁定背包科技栏": lock(1, -1, 0, 0), "拒绝锁定飞船科技栏": lock(5, 1, 5, 0), "拒绝锁定多用途工具": lock(3, 1, 0, 0), "拒绝锁定未解锁格子": lock(12, -1, 9, 2),
+        "拒绝锁定越界格子": lock(0, -1, 99, 0), "拒绝锁定已变化的格子": lock(0, -1, 0, 5, seen="LAND1"), "拒绝错误的锁定参数": lock(0, -1, 0, 5, 2), "拒绝锁定没有的飞船": lock(4, 7, 0, 0)}.items(): ok(name, not r["ok"] and r["error"], r)
+    ok("没有面板标记不能锁定", http("/api/lock?choice=0&sub=-1&x=0&y=5&on=1", "POST")[0] == 403 and not has(0, -1, 0, 5)[2])
     # 货币
     cash = lambda **k: json.loads(http("/api/money?" + urllib.parse.urlencode(k), "POST", {"X-NMS-Live": "1"})[1])
     wallet = lambda: json.loads(http("/api/state")[1])["money"]
