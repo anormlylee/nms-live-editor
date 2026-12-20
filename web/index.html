@@ -105,24 +105,26 @@ function drawSide(){
       el('div',{className:'row'},el('button',{className:'go',textContent:'修改数量',onclick(){send('set',{id:cur.id,amount:n.value})}}),
         el('button',{textContent:'加满',onclick(){send('set',{id:cur.id,amount:cur.max})}})))
   }
-  if(cur)out.push(el('button',{className:'del',textContent:'移除物品',onclick(){
+  if(cur)out.push(el('button',{className:'del',textContent:cur.type===1?'移除科技':'移除物品',onclick(){
     if(cur.type!==1||confirm(`确定移除科技“${name(cur.id)}”？`))send('remove',{})}}))
   if(s.tech){const on=boosted(sel)
     out.push(el('button',{textContent:on?'取消这一格的增压':'把这一格设为增压',onclick(){send('boost',{on:on?0:1})}}))}
-  const q=el('input',{type:'search',placeholder:'中文名、英文名或编号'}),found=el('div',{id:'found'}),
-    amt=el('input',{type:'number',min:1,value:9999}),go=el('button',{className:'go',textContent:cur?'替换':'放入',disabled:true,onclick(){send('set',{id:pick,amount:amt.value})}})
-  const can=tag(sel);if(!fits[can])loadFits(sel,can).then(()=>{if(q.isConnected&&q.value&&!pick)list()})
+  const q=el('input',{type:'search',placeholder:s.tech?'输入名称可筛选下面的科技':'中文名、英文名或编号'}),found=el('div',{id:'found'}),
+    amt=el('input',{type:'number',min:1,value:9999}),go=el('button',{className:'go',textContent:cur?'替换':s.tech?'装上':'放入',disabled:true,onclick(){send('set',{id:pick,amount:amt.value})}})
+  const can=tag(sel);if(!fits[can])loadFits(sel,can).then(()=>{if(q.isConnected&&(q.value||s.tech)&&!pick)list()})
   const list=()=>{const f=fits[can],v=q.value.trim().toLowerCase();pick=null;go.disabled=true
-    if(v&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
-    const all=v?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
-    const hit=all.filter(i=>i[5]==='1').sort((a,b)=>(b[1]===q.value.trim())-(a[1]===q.value.trim())||a[1].length-b[1].length).slice(0,60)
+    if((v||s.tech)&&!f){found.replaceChildren(el('p',{textContent:'正在向游戏核对哪些能放这里'}));return}
+    const all=v||s.tech?items.map((i,n)=>[...i,f[n]]).filter(i=>i[5]!=='0'&&!(s.tech&&/_DMG\d+$/.test(i[0]))&&(i[1].toLowerCase().includes(v)||i[4].toLowerCase().includes(v)||i[0].toLowerCase().includes(v))):[]
+    const hit=all.filter(i=>i[5]==='1').sort((a,b)=>(b[1]===q.value.trim())-(a[1]===q.value.trim())||(v?a[1].length-b[1].length:0)).slice(0,s.tech?200:60)
     found.replaceChildren(...hit.map(i=>{const b=el('button',{onclick(){pick=i[0];go.disabled=busy;for(const c of found.children)c.setAttribute('aria-pressed',c===b)}},i[1],el('small',{textContent:`${s.tech?'科技':'物品'}，${i[2]||i[3]}，${i[0]}`}));b.setAttribute('aria-pressed',false);return b}))
-    const other=all.filter(i=>i[5]!=='1'),item=other.filter(i=>i[5]==='P'),tech=other.filter(i=>i[5]==='T')
+    const other=v?all.filter(i=>i[5]!=='1'):[],mod=s.tech?other.filter(i=>i[3]==='科技模块'):[],item=other.filter(i=>i[5]==='P'&&!mod.includes(i)),tech=other.filter(i=>i[5]==='T')
     const tell=(a,t)=>a.length&&found.append(el('p',{textContent:`“${a[0][1]}”${a.length>1?`等 ${a.length} 件`:''}${t}`}))
-    if(v&&!hit.length&&!other.length)found.append(el('p',{textContent:'没有匹配的结果'}))
-    if(!hit.length){tell(item,'是物品，要放进主栏位或货舱。');tell(tech,s.tech?'是科技，但不能装在这个科技栏。':'是科技，要装进对应的科技栏。')}}
-  q.oninput=list
-  out.push(el('label',{},cur?'换成别的物品':'放入物品',q),found)
+    if(s.tech&&v&&!hit.length)found.append(el('p',{textContent:'没有能装在这里的同名科技。清空搜索可查看全部。'}))
+    else if(v&&!hit.length&&!other.length)found.append(el('p',{textContent:'没有匹配的结果'}))
+    tell(mod,'是升级模块，游戏把它算作物品：先放进背包主栏位，再到游戏里安装。')
+    if(!hit.length){if(!s.tech)tell(item,'是物品，要放进主栏位或货舱。');tell(tech,s.tech?'是科技，但不能装在这个科技栏。':'是科技，要装进对应的科技栏。')}}
+  q.oninput=list;if(s.tech)list()
+  out.push(el('label',{},s.tech?cur?'换成别的科技':'装上科技，下面是能装在这里的':cur?'换成别的物品':'放入物品',q),found)
   if(!s.tech)out.push(el('label',{},'数量，超出上限时自动按上限放入',amt))
   out.push(go,msg);side.replaceChildren(...out)
 }
