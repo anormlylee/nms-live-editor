@@ -4,6 +4,8 @@ import array, bisect, os, re, subprocess, sys, tempfile
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
+names -= text
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -12,8 +14,18 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
+    # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
+    tlost = sorted(text - sym.keys())
+    if not tlost:
+        f = open(thin, "rb")
+        for n, size, want in (("_ZN20cGcFrontendTextInput5StartERK14cTkFixedStringILi64EcES3_bj", 0x140, (0xF9405108, 0xB9067A68, 0x3937F274)),
+                              ("_ZN20cGcFrontendTextInput6UpdateEv", 0x50, (0xB9467808, 0x3977F008)),
+                              ("_ZN20cGcFrontendTextInput19OnTextInputReceivedEP27GamepadTextInputDismissed_t", 0x60, (0x39400028, 0xF9405908, 0x52802002)),
+                              ("_ZN20cGcFrontendTextInputC2Ev", 0x60, (0x52805941, 0xA9012000))):
+            f.seek(sym[n]); w = array.array("I", f.read(size)); tlost += [f"{n} 的指令"] if any(v not in w for v in want) else []
+        f.close()
     if missing: sys.exit("不兼容，找不到：" + "、".join(sorted(missing)))
     f = open(thin, "rb")
     def words(n, size): f.seek(sym[n]); return array.array("I", f.read(size))
@@ -60,4 +72,5 @@ with tempfile.TemporaryDirectory() as t:
 print("玩家偏移", player and hex(player), "背包偏移", inv and hex(inv), "多用途工具偏移", tool and hex(tool), "载具偏移", vehicle and hex(vehicle), "缺失结构", lost, "每帧调用点", calls)
 good = None not in (player, inv, tool, vehicle) and not lost and calls
 print("兼容" if good else "不兼容，需要重新适配")
+print("中文输入：" + ("兼容" if not tlost else "不兼容，会自动停用这一项：" + "、".join(tlost)))
 sys.exit(not good)

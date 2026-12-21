@@ -19,7 +19,7 @@ exe = os.path.join(app, "No Man's Sky")
 subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@loader_path/libsteam_api.dylib", "-o", app + "/libsteam_api.dylib", R + "/test/mock_steam.c"], check=True)
 subprocess.run(["clang++", "-std=c++17", "-O1", "-arch", "arm64", "-Wl,-export_dynamic", "-o", exe, R + "/test/mock_game.cpp", app + "/libsteam_api.dylib"], check=True)
 shutil.copy(R + "/launch", inst); shutil.copy(R + "/build/nmslive.dylib", inst + "/build"); shutil.copytree(R + "/web", inst + "/web")
-env = {"HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log"}
+env = {"HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log", "NMS_LIVE_TEXT_AUTO": "晨星号·二型"}
 log = lambda: open(T + "/log").read()
 
 def http(path, method="GET", headers=None):
@@ -62,6 +62,7 @@ try:
     left = os.listdir(inst + "/backups")
     ok("只保留最近 20 份备份，不碰其他目录", len(left) == 21 and "我的备份" in left, left)
     ok("接入每帧更新", s["ok"] and s["threadChanges"] == 0, s)
+    ok("中文输入自检通过", s["textInput"], s)
     time.sleep(.5); s2 = json.loads(http("/api/status")[1])
     ok("忽略非每帧更新的调用", 0 < s2["frames"] - s["frames"] < 60, (s, s2))
     st = json.loads(http("/api/state")[1])
@@ -204,6 +205,15 @@ try:
     for name, r in {"拒绝锁定空格子": lock(0, -1, 2, 5), "拒绝锁定背包科技栏": lock(1, -1, 0, 0), "拒绝锁定飞船科技栏": lock(5, 1, 5, 0), "拒绝锁定多用途工具": lock(3, 1, 0, 0), "拒绝锁定未解锁格子": lock(12, -1, 9, 2),
         "拒绝锁定越界格子": lock(0, -1, 99, 0), "拒绝锁定已变化的格子": lock(0, -1, 0, 5, seen="LAND1"), "拒绝错误的锁定参数": lock(0, -1, 0, 5, 2), "拒绝锁定没有的飞船": lock(4, 7, 0, 0)}.items(): ok(name, not r["ok"] and r["error"], r)
     ok("没有面板标记不能锁定", http("/api/lock?choice=0&sub=-1&x=0&y=5&on=1", "POST")[0] == 403 and not has(0, -1, 0, 5)[2])
+    # 中文输入：命名框请 Steam 弹键盘，由模块代答，结果只交给正在等的那个输入组件
+    game(("type", 0, -1, 0, 0, 1))
+    for _ in range(100):
+        if os.path.exists(T + "/typed") and open(T + "/typed").read().endswith("\n"): break
+        time.sleep(.02)
+    time.sleep(.2)
+    typed = open(T + "/typed").read() if os.path.exists(T + "/typed") else ""
+    ok("命名框收到中文，只交给正在等的组件", typed == "1:1:晨星号·二型\n", typed)
+    ok("记下了输入过程", "已接管 Steam 文字输入" in log() and "确认输入，交给 1 个输入组件" in log(), log()[-600:])
     # 货币
     cash = lambda **k: json.loads(http("/api/money?" + urllib.parse.urlencode(k), "POST", {"X-NMS-Live": "1"})[1])
     wallet = lambda: json.loads(http("/api/state")[1])["money"]

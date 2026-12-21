@@ -1,8 +1,11 @@
 // 修改模块：随游戏启动加载，在游戏每帧更新时执行读写，并在本机开一个网页面板。
 // 改动都调用游戏自己的函数完成；只有去掉格子标记（增压、损坏）没有公开的函数，直接从标记列表里删掉那一条。
 #include <arpa/inet.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -28,8 +31,13 @@
 #include <thread>
 #include <vector>
 
+#include "textinput.h"
+
 #define API __attribute__((visibility("default")))
 extern "C" void SteamAPI_RunCallbacks() __attribute__((weak_import));
+extern "C" void SteamAPI_RegisterCallback(void *, int) __attribute__((weak_import));
+extern "C" void SteamAPI_UnregisterCallback(void *) __attribute__((weak_import));
+extern "C" void *SteamInternal_ContextInit(void *) __attribute__((weak_import));
 
 // ---------------------------------------------------------------- 日志
 static void say(const char *fmt, ...) {
@@ -1103,13 +1111,174 @@ static std::string tune(const Args &a, const std::string &op) {
     return "{\"ok\":true,\"count\":" + std::to_string(now) + ",\"skipped\":" + std::to_string(skipped) + "}";
 }
 
+// ---------------------------------------------------------------- 中文输入
+// 游戏的命名框先请 Steam 弹手柄键盘（大屏幕模式里那个），Steam 不弹才改用游戏自己的键盘输入；
+// 后者不接系统输入法，还每帧把英文以外的字符删掉。这里替 Steam 接下“弹键盘”和“取结果”：
+// 弹出原生输入小窗，确认后像 Steam 一样通知游戏“输入结束”，游戏按 UTF-8 收下，这条路上没有过滤。
+struct TextDismissed { bool submitted; uint32_t length, app; };   // Steam 的 GamepadTextInputDismissed_t
+static const int kTextCallback = 714, kTextWaiting = 0x678, kTextOwnKeyboard = 0xDFC;
+static const int kShowSlot = 0xA0 / 8, kLengthSlot = 0xA8 / 8, kResultSlot = 0xB0 / 8;
+static std::string gTextProblem = "还没检查";   // 非空时不接管，命名照旧走游戏自己的键盘输入
+static std::mutex gTextLock;
+static std::vector<char *> gTextInputs;   // 登记过“输入结束”回调的对象；游戏里回调对象就是输入组件本身
+static std::string gTyped;                // 最近一次小窗给出的文字，游戏取结果时读它
+static int gTypedState;                   // 0 没有新结果，1 确认，2 取消
+static void (*gTextReceived)(void *, TextDismissed *);   // 游戏收到“输入结束”时的处理函数
+static void *gUtilsContext;               // 游戏取 Steam 工具接口用的那份上下文
+static void *gUtilsTable[2 + 96];         // Steam 工具接口虚表的副本，换掉了其中三格
+static int gTextIdle;                     // 小窗开着、游戏却没有在等的帧数
+
+static void my_RegisterCallback(void *cb, int id) {
+    SteamAPI_RegisterCallback(cb, id);
+    if (id != kTextCallback) return;
+    std::lock_guard<std::mutex> g(gTextLock);
+    gTextInputs.push_back(static_cast<char *>(cb));
+}
+static void my_UnregisterCallback(void *cb) {
+    SteamAPI_UnregisterCallback(cb);
+    std::lock_guard<std::mutex> g(gTextLock);
+    gTextInputs.erase(std::remove(gTextInputs.begin(), gTextInputs.end(), cb), gTextInputs.end());
+}
+
+static void typedDone(bool ok, const char *text) {   // 小窗关闭时，在主线程
+    std::lock_guard<std::mutex> g(gTextLock);
+    gTyped = ok ? text : "";
+    gTypedState = ok ? 1 : 2;
+}
+struct TextAsk { std::string title, text; int max; };
+static void askText(void *p) {
+    std::unique_ptr<TextAsk> a(static_cast<TextAsk *>(p));
+    if (const char *t = getenv("NMS_LIVE_TEXT_AUTO")) return typedDone(true, t);   // 离线测试：不弹窗，直接给出这段文字
+    textShow(a->title.c_str(), a->text.c_str(), a->max, typedDone);
+}
+static bool my_ShowText(void *, int, int, const char *title, uint32_t max, const char *text) {
+    say("游戏请求输入文字：%s，最多 %u 字", title ? title : "", max);
+    auto *a = new TextAsk{title ? title : "", text ? text : "", static_cast<int>(max)};
+    if (pthread_main_np()) askText(a);
+    else dispatch_async_f(dispatch_get_main_queue(), a, askText);
+    return true;
+}
+static uint32_t my_TextLength(void *) {
+    std::lock_guard<std::mutex> g(gTextLock);
+    return static_cast<uint32_t>(gTyped.size() + 1);
+}
+static bool my_TextResult(void *, char *out, uint32_t n) {
+    if (!out || !n) return false;
+    std::lock_guard<std::mutex> g(gTextLock);
+    size_t k = std::min<size_t>(gTyped.size(), n - 1);
+    while (k && k < gTyped.size() && (static_cast<unsigned char>(gTyped[k]) & 0xC0) == 0x80) k--;   // 放不下时不切开一个字
+    memcpy(out, gTyped.data(), k);
+    out[k] = 0;
+    return true;
+}
+
+// 读一段内存，读不了就返回假，不会崩
+static bool peekMemory(const void *at, void *out, size_t n) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), reinterpret_cast<mach_vm_address_t>(at), n, reinterpret_cast<mach_vm_address_t>(out), &got) == KERN_SUCCESS && got == n;
+}
+static bool writable(const void *at) {
+    mach_vm_address_t a = reinterpret_cast<mach_vm_address_t>(at);
+    mach_vm_size_t size;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    return mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &obj) == KERN_SUCCESS &&
+           a <= reinterpret_cast<mach_vm_address_t>(at) && (info.protection & VM_PROT_WRITE);
+}
+
+// 把游戏用的 Steam 工具接口换成改过三格的虚表副本，其余各格原样不动。Steam 重建接口后再接一次
+static void hookSteamUtils() {
+    auto **ctx = static_cast<void ***>(SteamInternal_ContextInit(gUtilsContext));
+    void **obj = ctx ? *ctx : nullptr;
+    if (!obj) return;
+    void **vt = static_cast<void **>(*obj);
+    if (vt == gUtilsTable + 2) return;
+    size_t n = sizeof gUtilsTable / sizeof *gUtilsTable;   // 虚表多长不知道，能读多少读多少，至少要够到第三格
+    while (n > kResultSlot + 3 && !peekMemory(vt - 2, gUtilsTable, n * sizeof(void *))) n -= 8;
+    if (n <= kResultSlot + 3 || !writable(obj)) {
+        gTextProblem = "Steam 接口不能接管";
+        say("中文输入停用：%s", gTextProblem.c_str());
+        return;
+    }
+    gUtilsTable[2 + kShowSlot] = reinterpret_cast<void *>(my_ShowText);
+    gUtilsTable[2 + kLengthSlot] = reinterpret_cast<void *>(my_TextLength);
+    gUtilsTable[2 + kResultSlot] = reinterpret_cast<void *>(my_TextResult);
+    *obj = gUtilsTable + 2;
+    say("已接管 Steam 文字输入");
+}
+
+// 核对游戏与 Steam 的相关指令，对不上就不接管
+static void checkText() {
+    void *start = dlsym(RTLD_DEFAULT, "_ZN20cGcFrontendTextInput5StartERK14cTkFixedStringILi64EcES3_bj");
+    void *update = dlsym(RTLD_DEFAULT, "_ZN20cGcFrontendTextInput6UpdateEv");
+    void *make = dlsym(RTLD_DEFAULT, "_ZN20cGcFrontendTextInputC2Ev");
+    gTextReceived = reinterpret_cast<decltype(gTextReceived)>(dlsym(RTLD_DEFAULT, "_ZN20cGcFrontendTextInput19OnTextInputReceivedEP27GamepadTextInputDismissed_t"));
+    gUtilsContext = dlsym(RTLD_DEFAULT, "_ZZ10SteamUtilsvE27s_CallbackCounterAndContext");
+    if (!SteamAPI_RegisterCallback || !SteamAPI_UnregisterCallback || !SteamInternal_ContextInit) { gTextProblem = "找不到 Steam 接口"; return; }
+    if (!gTextReceived || !gUtilsContext) { gTextProblem = "游戏里找不到输入相关的函数"; return; }
+    gTextProblem.clear();
+    if (getenv("NMS_LIVE_MOCK")) return;   // 模拟游戏没有真实指令可核对
+    if (!start || !update || !make) { gTextProblem = "游戏里找不到输入相关的函数"; return; }
+    // Steam 自己的转接函数：取出虚表某一格再跳过去，由此确认三格的位置
+    auto slot = [](const char *name, int s) {
+        auto *w = static_cast<const uint32_t *>(dlsym(RTLD_DEFAULT, name));
+        for (int i = 0; w && i < 3; i++)
+            if ((w[i] & 0xFFFFFFE0) == (0xF9400100 | s << 10)) return true;   // ldr xN, [x8, #格位]
+        return false;
+    };
+    if (!slot("SteamAPI_ISteamUtils_ShowGamepadTextInput", kShowSlot) || !slot("SteamAPI_ISteamUtils_GetEnteredGamepadTextLength", kLengthSlot) ||
+        !slot("SteamAPI_ISteamUtils_GetEnteredGamepadTextInput", kResultSlot))
+        gTextProblem = "Steam 文字输入接口的位置对不上";
+    // 游戏：开始输入时调第 0xA0 格；不弹 Steam 键盘时记下“用自己的键盘”和“正在等”；收到结束时调第 0xB0 格取 256 字节
+    else if (!contains(start, 0x140 / 4, 0xF9405108) || !contains(start, 0x140 / 4, 0xB9067A68) || !contains(start, 0x140 / 4, 0x3937F274) ||
+             !contains(update, 0x50 / 4, 0xB9467808) || !contains(update, 0x50 / 4, 0x3977F008) ||
+             !contains(reinterpret_cast<void *>(gTextReceived), 0x60 / 4, 0x39400028) || !contains(reinterpret_cast<void *>(gTextReceived), 0x60 / 4, 0xF9405908) ||
+             !contains(reinterpret_cast<void *>(gTextReceived), 0x60 / 4, 0x52802002) ||
+             !contains(make, 0x60 / 4, 0x52805941) || !contains(make, 0x60 / 4, 0xA9012000))   // 登记 714 号回调，回调对象指向自己
+        gTextProblem = "游戏的输入组件已变化";
+}
+
+static bool waitingForSteam(char *p) { return *reinterpret_cast<int *>(p + kTextWaiting) == 1 && !p[kTextOwnKeyboard]; }
+
+static void textFrame() {   // 每帧执行，在游戏线程
+    if (!gTextProblem.empty()) return;
+    hookSteamUtils();
+    if (!gTextProblem.empty()) return;
+    std::vector<char *> waiting;
+    int state;
+    uint32_t length;
+    {
+        std::lock_guard<std::mutex> g(gTextLock);
+        for (char *p : gTextInputs)   // 只认游戏的输入组件：714 号回调、对象指向自己、处理函数是“收到输入结束”
+            if (*reinterpret_cast<int *>(p + 0xC) == kTextCallback && *reinterpret_cast<char **>(p + 0x10) == p &&
+                *reinterpret_cast<void **>(p + 0x18) == reinterpret_cast<void *>(gTextReceived) && !*reinterpret_cast<int64_t *>(p + 0x20) && waitingForSteam(p))
+                waiting.push_back(p);
+        state = gTypedState;
+        gTypedState = 0;
+        length = static_cast<uint32_t>(gTyped.size() + 1);
+    }
+    if (state) {
+        static uint32_t app = getenv("SteamAppId") ? static_cast<uint32_t>(atoi(getenv("SteamAppId"))) : 275850;
+        TextDismissed e{state == 1, length, app};
+        for (char *p : waiting) gTextReceived(p, &e);
+        say("%s输入，交给 %zu 个输入组件", state == 1 ? "确认" : "取消", waiting.size());
+    }
+    // 小窗还开着、游戏却已经不等了（比如用手柄退出了页面），就关掉
+    if (pthread_main_np() && textVisible()) {
+        gTextIdle = waiting.empty() ? gTextIdle + 1 : 0;
+        if (gTextIdle > 30) textCancel();
+    } else gTextIdle = 0;
+}
+
 // ---------------------------------------------------------------- 本机网页服务
 static int gPort = 17777;
 
 static std::string status() {
     char b[512];
-    snprintf(b, sizeof b, "{\"ok\":%s,\"frames\":%llu,\"thread\":%llu,\"threadChanges\":%llu,\"playerOffset\":%d,\"inventoryOffset\":%d,\"error\":",
-             gProblem.empty() ? "true" : "false", gFrames.load(), gThread.load(), gThreadChanges.load(), gPlayerOffset, gInventoryOffset);
+    snprintf(b, sizeof b, "{\"ok\":%s,\"frames\":%llu,\"thread\":%llu,\"threadChanges\":%llu,\"playerOffset\":%d,\"inventoryOffset\":%d,\"textInput\":%s,\"error\":",
+             gProblem.empty() ? "true" : "false", gFrames.load(), gThread.load(), gThreadChanges.load(), gPlayerOffset, gInventoryOffset,
+             gTextProblem.empty() ? "true" : "false");
     return b + quote(gProblem) + "}";
 }
 
@@ -1242,10 +1411,13 @@ static void onFrame() {
         resolve();
         say("已接入游戏，主线程=%d，玩家偏移=0x%x，背包偏移=0x%x，%s", pthread_main_np(), gPlayerOffset, gInventoryOffset,
             gProblem.empty() ? "自检通过" : ("自检未通过：" + gProblem).c_str());
+        checkText();
+        say("中文输入：%s", gTextProblem.empty() ? "自检通过" : ("停用，" + gTextProblem).c_str());
         std::thread(serve).detach();
     }
     pump();
     keepLocked();
+    textFrame();
 }
 
 static void my_RunCallbacks() {
@@ -1262,8 +1434,10 @@ static void my_RunCallbacks() {
     if (ret == known) onFrame();
 }
 
-__attribute__((used, section("__DATA,__interpose"))) static struct { const void *to, *from; } gInterpose = {
-    reinterpret_cast<const void *>(my_RunCallbacks), reinterpret_cast<const void *>(SteamAPI_RunCallbacks)};
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *to, *from; } gInterpose[] = {
+    {reinterpret_cast<const void *>(my_RunCallbacks), reinterpret_cast<const void *>(SteamAPI_RunCallbacks)},
+    {reinterpret_cast<const void *>(my_RegisterCallback), reinterpret_cast<const void *>(SteamAPI_RegisterCallback)},
+    {reinterpret_cast<const void *>(my_UnregisterCallback), reinterpret_cast<const void *>(SteamAPI_UnregisterCallback)}};
 
 __attribute__((constructor)) static void start() {
     char p[4096];

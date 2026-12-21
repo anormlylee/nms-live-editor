@@ -10,6 +10,9 @@
 struct cGcNGuiLayer; struct cGcTechnology; struct cGcInventoryIndex; struct cGcInventoryStore; enum eItemPopupLayer { PL = 9 };
 #define X __attribute__((visibility("default"), noinline, used))
 extern "C" void SteamAPI_RunCallbacks();
+extern "C" void SteamAPI_RegisterCallback(void *, int);
+extern "C" void SteamAPI_UnregisterCallback(void *);
+extern "C" void *SteamInternal_ContextInit(void *);
 enum eInventoryChoice { IC = 99 };
 enum eShipClass { SC = 99 };
 enum eFrontendPage { FP = 99 };
@@ -176,6 +179,40 @@ bool cGcPlayerState::RepairTechnology(eInventoryChoice c, cGcInventoryIndex cons
     return true; }
 int cGcPlayerState::GetCurrentInventorySubIndexForChoice(eInventoryChoice) const { return 1; }
 bool cGcPlayerState::IsInventoryFull(eInventoryChoice) { return false; }
+// Steam 工具接口：第 20、21、22 格是弹手柄键盘、结果长度、取结果，与真实 SDK 相同。不在大屏幕模式时弹不出来
+struct ISteamUtils {
+#define PAD(n) virtual void pad##n() {}
+    PAD(0) PAD(1) PAD(2) PAD(3) PAD(4) PAD(5) PAD(6) PAD(7) PAD(8) PAD(9) PAD(10) PAD(11) PAD(12) PAD(13) PAD(14) PAD(15) PAD(16) PAD(17) PAD(18) PAD(19)
+    virtual bool ShowGamepadTextInput(int, int, const char *, uint32_t, const char *) { return false; }
+    virtual uint32_t GetEnteredGamepadTextLength() { return 0; }
+    virtual bool GetEnteredGamepadTextInput(char *, uint32_t) { return false; }
+};
+static ISteamUtils *gUtils = new ISteamUtils;
+struct SteamContext { void (*init)(void *); unsigned long counter; void *ctx[4]; };
+X inline ISteamUtils *SteamUtils() {
+    static SteamContext s_CallbackCounterAndContext = {[](void *c) { *static_cast<ISteamUtils **>(c) = gUtils; }, 0, {}};
+    return *static_cast<ISteamUtils **>(SteamInternal_ContextInit(&s_CallbackCounterAndContext));
+}
+// 输入组件：开头是 Steam 的 714 号回调对象，指向组件自己；0x678 是等待状态，0xDFC 表示改用游戏自己的键盘
+struct GamepadTextInputDismissed_t { bool submitted; uint32_t length, app; };
+struct cGcFrontendTextInput {
+    void *vt; uint8_t flags; int id; cGcFrontendTextInput *obj; void (cGcFrontendTextInput::*fn)(GamepadTextInputDismissed_t *);
+    char gap[0x678 - 0x28]; int state; char gap2[0xDFC - 0x67C]; bool own; int no;
+    cGcFrontendTextInput(int n) : vt(nullptr), flags(0), id(714), obj(this), fn(&cGcFrontendTextInput::OnTextInputReceived), state(0), own(true), no(n) { SteamAPI_RegisterCallback(this, 714); }
+    ~cGcFrontendTextInput() { SteamAPI_UnregisterCallback(this); }
+    void Start() { state = 0; own = !SteamUtils()->ShowGamepadTextInput(0, 0, "重命名飞船", 42, "旧名字"); state = 1; }
+    X void OnTextInputReceived(GamepadTextInputDismissed_t *e);
+};
+static_assert(offsetof(cGcFrontendTextInput, state) == 0x678 && offsetof(cGcFrontendTextInput, own) == 0xDFC, "");
+// 收到结果后把“组件编号:确认与否:文字”追加到 typed 文件，测试读它
+void cGcFrontendTextInput::OnTextInputReceived(GamepadTextInputDismissed_t *e) {
+    char text[256] = {0};
+    if (e->submitted) SteamUtils()->GetEnteredGamepadTextInput(text, sizeof text);
+    state = 2;
+    FILE *f = fopen((std::string(getenv("HOME") ?: ".") + "/typed").c_str(), "a");
+    if (f) { fprintf(f, "%d:%d:%s\n", no, e->submitted, text); fclose(f); }
+}
+static cGcFrontendTextInput gNaming(1), gOther(2), *gGone = new cGcFrontendTextInput(3);
 struct cTkUserServiceSteam { int n; X void Update(float); };
 void cTkUserServiceSteam::Update(float) { SteamAPI_RunCallbacks(); n++; }
 X void crashHandlerLike(volatile int *n) { for (int i = 0; i < 4; i++) { SteamAPI_RunCallbacks(); ++*n; } }
@@ -186,6 +223,7 @@ static void obey() {
     static std::string path = std::string(getenv("HOME") ?: ".") + "/cmd"; FILE *f = fopen(path.c_str(), "r"); if (!f) return;
     char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
     while (fscanf(f, "%15s %d %d %d %d %d %15s", op, &c, &s, &x, &y, &n, id) == 7) {
+        if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(); continue; }
         if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
         auto *e = find(pick(c, s), x, y); if (!e) continue;
         if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
@@ -213,6 +251,7 @@ int main(int argc, char **argv) {
     hurt(5, 1, "LAUNCHER", 5); hurt(5, 0, "LAUNCHER", 6); hurt(4, 1, "SHIPSLOT_DMG1", 6); hurt(4, 0, "SHIPSLOT_DMG1", 8); hurt(5, 1, "LAUNCHER", 7);
     static Special b1[] = {{6, 0, 3}, {7, 0, 0}, {6, 0, 4}}, b0[] = {{8, 0, 3}}; S[4][1].sp = {3, 3, b1}; S[4][0].sp = {1, 1, b0};
     T[0].Add({"LASER", 0, 0, 11, 0, 200, 1}); T[1].Add({"LASER", 0, 0, 1, 0, 200, 1});   // T[1] 是手上这把的旧副本
+    delete gGone;   // 登记后又注销的输入组件，不该再收到结果
     cTkUserServiceSteam u{}; volatile int junk = 0;
     for (;;) { obey(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

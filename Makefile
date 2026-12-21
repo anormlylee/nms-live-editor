@@ -4,9 +4,12 @@ all: launch build/nmslive.dylib
 launch: src/launch.c
 	clang -O2 -Wall -Wextra -arch arm64 -mmacosx-version-min=12.3 -o $@.tmp $<
 	mv -f $@.tmp $@
-build/nmslive.dylib: src/nmslive.cpp | build
-	clang++ $(CXXFLAGS) -fvisibility=hidden -dynamiclib -install_name nmslive.dylib -Wl,-U,_SteamAPI_RunCallbacks -o $@.tmp $<
+STEAM = -Wl,-U,_SteamAPI_RunCallbacks -Wl,-U,_SteamAPI_RegisterCallback -Wl,-U,_SteamAPI_UnregisterCallback -Wl,-U,_SteamInternal_ContextInit
+build/nmslive.dylib: src/nmslive.cpp build/textinput.o src/textinput.h | build
+	clang++ $(CXXFLAGS) -fvisibility=hidden -dynamiclib -install_name nmslive.dylib $(STEAM) -framework AppKit -o $@.tmp src/nmslive.cpp build/textinput.o
 	mv -f $@.tmp $@
+build/textinput.o: src/textinput.mm src/textinput.h | build
+	clang++ $(CXXFLAGS) -fobjc-arc -fvisibility=hidden -c -o $@ $<
 build:
 	mkdir -p $@
 test: all
