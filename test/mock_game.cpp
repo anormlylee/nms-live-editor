@@ -151,12 +151,15 @@ struct __attribute__((visibility("default"))) cGcApplicationSimulationState { vi
 struct __attribute__((visibility("default"))) cGcApplicationGameModeSelectorState { virtual void a(); }; void cGcApplicationGameModeSelectorState::a() {}
 struct cGcApplicationLocalLoadState { virtual void a(); }; void cGcApplicationLocalLoadState::a() {}
 static cGcApplicationSimulationState playState; static cGcApplicationGameModeSelectorState menuState; static cGcApplicationLocalLoadState loadState;
-struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); };
+struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); X char *GetInputManager(); };
 bool cGcApplication::IsSimulationShuttingDown() const { return false; }
 cGcGameState *cGcApplication::GetGameState() { return reinterpret_cast<cGcGameState *>(gs); }
 cGcSimulation *cGcApplication::GetSimulation() { return reinterpret_cast<cGcSimulation *>(sim); }
 cGcRealityManager *cGcApplication::GetRealityManager() { return reinterpret_cast<cGcRealityManager *>(gs); }
 __attribute__((visibility("default"), used)) cGcApplication gApplication;
+// 输入管理器：0x38 是“键盘文字输入中”，0x1F0 起是待处理字符列表（容量、个数、数据）。容量故意给小，测试分几帧放完
+static char gInput[0x400]; static uint32_t gChars[4];
+char *cGcApplication::GetInputManager() { return gInput; }
 struct cGcPlayerShipOwnership { X bool HasValidShip(int) const; X eShipClass GetPlayerShipClass(int) const; X void GetPlayerShipName(cTkFixedString<127, char> &, int) const; };
 bool cGcPlayerShipOwnership::HasValidShip(int i) const { return i < 2; }
 eShipClass cGcPlayerShipOwnership::GetPlayerShipClass(int) const { return static_cast<eShipClass>(2); }
@@ -216,6 +219,21 @@ static cGcFrontendTextInput gNaming(1), gOther(2), *gGone = new cGcFrontendTextI
 struct cTkUserServiceSteam { int n; X void Update(float); };
 void cTkUserServiceSteam::Update(float) { SteamAPI_RunCallbacks(); n++; }
 X void crashHandlerLike(volatile int *n) { for (int i = 0; i < 4; i++) { SteamAPI_RunCallbacks(); ++*n; } }
+// 像游戏那样每帧把待处理字符转成 UTF-8 收下，聊天框里攒下的文字写到 chat 文件，测试读它
+static void takeChars() {
+    static std::string got; auto &count = *reinterpret_cast<uint32_t *>(gInput + 0x1F4);
+    if (!count) return;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t c = gChars[i];
+        if (c < 0x80) got += char(c);
+        else if (c < 0x800) got += char(0xC0 | c >> 6), got += char(0x80 | (c & 0x3F));
+        else if (c < 0x10000) got += char(0xE0 | c >> 12), got += char(0x80 | (c >> 6 & 0x3F)), got += char(0x80 | (c & 0x3F));
+        else got += char(0xF0 | c >> 18), got += char(0x80 | (c >> 12 & 0x3F)), got += char(0x80 | (c >> 6 & 0x3F)), got += char(0x80 | (c & 0x3F));
+    }
+    count = 0;
+    FILE *f = fopen((std::string(getenv("HOME") ?: ".") + "/chat").c_str(), "w");
+    if (f) { fputs(got.c_str(), f); fclose(f); }
+}
 static void put(int c, int s, const char *id, int x, int y, int n, int max, int type) {
     cGcInventoryElement e{}; strcpy(e.id, id); e.x = x; e.y = y; e.amount = n; e.max = max; e.type = type; e.inst = 1; pick(c, s)->Add(e); }
 // 测试用：执行命令文件里的动作，做完删掉文件。use 扣数量（扣光就清空格子），swap 换成别的物品，state 切换程序状态
@@ -224,6 +242,7 @@ static void obey() {
     char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
     while (fscanf(f, "%15s %d %d %d %d %d %15s", op, &c, &s, &x, &y, &n, id) == 7) {
         if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(); continue; }
+        if (!strcmp(op, "chat")) { gInput[0x38] = n; continue; }
         if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
         auto *e = find(pick(c, s), x, y); if (!e) continue;
         if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
@@ -253,5 +272,6 @@ int main(int argc, char **argv) {
     T[0].Add({"LASER", 0, 0, 11, 0, 200, 1}); T[1].Add({"LASER", 0, 0, 1, 0, 200, 1});   // T[1] 是手上这把的旧副本
     delete gGone;   // 登记后又注销的输入组件，不该再收到结果
     cTkUserServiceSteam u{}; volatile int junk = 0;
-    for (;;) { obey(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
+    *reinterpret_cast<uint32_t *>(gInput + 0x1F0) = 4; *reinterpret_cast<uint32_t **>(gInput + 0x1F8) = gChars;
+    for (;;) { takeChars(); obey(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-Type Chinese (or any language your Mac's input methods support) into the game's naming fields: starships, frigates, discoveries, companions, bases, storage containers and more. Also edit the items in your Exosuit, starships, multi-tools, exocraft, freighter and freighter storage containers, plus your currencies, while the game is running. Changes show up in the game immediately and are saved with your save file. The panel is a local web page in your browser. Its interface is in Simplified Chinese; items can also be searched by English name or ID.
+Type Chinese (or any language your Mac's input methods support) into the game's chat and its naming fields (starships, frigates, discoveries, companions, bases, storage containers and more). Also edit the items in your Exosuit, starships, multi-tools, exocraft, freighter and freighter storage containers, plus your currencies, while the game is running. Changes show up in the game immediately and are saved with your save file. The panel is a local web page in your browser. Its interface is in Simplified Chinese; items can also be searched by English name or ID.
 
 > Unofficial tool, not affiliated with Hello Games. Editing saves is at your own risk. Saves are backed up automatically at each launch, but keep your own backup too. Not recommended while playing online multiplayer.
 
@@ -45,7 +45,7 @@ The panel follows the game's own inventory screen, using the game's own checks:
 - Currencies: Units, Nanites and Quicksilver, each from 0 to 4,294,967,295. Changes do not count towards "total earned" statistics.
 - Lock amount: lock an item and its stack is filled to the maximum and topped up again whenever it goes down, even if it is used up, sold, discarded or moved away (the original slot is refilled). Empty slots and technology cannot be locked. A lock is released automatically if the slot gets a different item, if the item is gone from its slot after loading or dying, or when you return to the save selection screen. Locks are not kept across game restarts.
 - Charge: only technology the game treats as chargeable shows a percentage and a "fill" button.
-- Text input: opening any naming field in the game brings up a small native input window with the current name filled in. Type with any macOS input method, press Return to confirm or Esc to cancel. The game's own keyboard input ignores input methods and strips everything outside basic Latin; this uses the input path the game keeps for Steam Big Picture mode, so the text is saved as typed. Chat is not covered yet.
+- Text input: opening any naming field in the game brings up a small native input window with the current name filled in. Type with any macOS input method, press Return to confirm or Esc to cancel. The game's own keyboard input ignores input methods and strips everything outside basic Latin; this uses the input path the game keeps for Steam Big Picture mode, so the text is saved as typed. Opening chat brings up the same window; after you confirm, the text appears in the chat box and you press Return to send. To type another passage, close chat and open it again.
 
 ## Save backups
 
@@ -55,7 +55,7 @@ To restore: quit the game and copy the `st_…` folder from a backup back into `
 ## How it works
 
 - `launch`: backs up saves, then starts the game with the module loaded. If the module is missing or the backup fails, it starts the game normally without it.
-- `build/nmslive.dylib`: runs on the game's main thread once per frame, edits inventories by calling the game's own functions, and serves the local panel. It checks itself against the game at start-up and disables all editing if anything does not match. It also takes over Steam's gamepad text input and shows a native window instead; this part has its own check, and if that fails only text input is disabled and naming works as the game normally does.
+- `build/nmslive.dylib`: runs on the game's main thread once per frame, edits inventories by calling the game's own functions, and serves the local panel. It checks itself against the game at start-up and disables all editing if anything does not match. It also takes over Steam's gamepad text input and shows a native window instead; for chat, it puts the typed characters straight into the game's pending character queue. These parts have their own check, and if that fails only text input is disabled and naming and chat work as the game normally does.
 - `web/`: the panel and the item database.
 
 Log: `~/Library/Logs/nms-live-editor.log`.

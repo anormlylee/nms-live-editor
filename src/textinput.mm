@@ -91,9 +91,9 @@ static void build() {
     [gPanel.contentView addSubview:gField];
     [gPanel.contentView addSubview:gHint];
 
-    // 游戏把抬键事件直接转给自己的窗口。小窗开着时打字的抬键、以及关小窗那一下的抬键都拦下，免得游戏误以为按了回车或返回
+    // 游戏把抬键事件直接转给自己的窗口。关小窗那一下（回车或 Esc）的抬键拦下，免得游戏误以为按了回车或返回；
+    // 其余抬键照常给游戏，否则打开小窗前按下的键在游戏里会一直算作按着
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:^NSEvent *(NSEvent *e) {
-        if (gDone) return nil;
         if (e.keyCode == gSwallow) { gSwallow = 0xFFFF; return nil; }
         return e;
     }];

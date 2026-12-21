@@ -1127,6 +1127,18 @@ static void (*gTextReceived)(void *, TextDismissed *);   // 游戏收到“输�
 static void *gUtilsContext;               // 游戏取 Steam 工具接口用的那份上下文
 static void *gUtilsTable[2 + 96];         // Steam 工具接口虚表的副本，换掉了其中三格
 static int gTextIdle;                     // 小窗开着、游戏却没有在等的帧数
+static int gPanelFor;                     // 小窗正在为谁打字：0 没开，1 命名框，2 聊天框（只在主线程读写）
+
+// 聊天框不走 Steam，用游戏自己的键盘输入：游戏把按键字符按 C 区域设置逐个转成字节，汉字在这一步就丢了，
+// 转出来的高位字节还会被当成单独的字符。这里把小窗打出的字按字符编码直接放进游戏的“待处理字符”列表，
+// 游戏随后自己转成 UTF-8 交给聊天框，聊天框对多字节的字不做过滤。
+static const int kKeyboardText = 0x38;    // 输入管理器里“键盘文字输入中”；命名框已改走 Steam，这里只剩聊天框会设
+static const int kCharCap = 0x1F0, kCharCount = 0x1F4, kCharData = 0x1F8;   // 待处理字符列表：容量、个数、数据
+static std::string gChatProblem = "还没检查";
+static char *(*gInputManager)(void *);
+static std::string gChatTyped;            // 小窗刚给出、还没开始放进列表的文字
+static std::u32string gChatPending;       // 还没放进列表的字，列表满了就等下一帧（只在游戏线程读写）
+static bool gChatOpen;
 
 static void my_RegisterCallback(void *cb, int id) {
     SteamAPI_RegisterCallback(cb, id);
@@ -1141,6 +1153,7 @@ static void my_UnregisterCallback(void *cb) {
 }
 
 static void typedDone(bool ok, const char *text) {   // 小窗关闭时，在主线程
+    gPanelFor = 0;
     std::lock_guard<std::mutex> g(gTextLock);
     gTyped = ok ? text : "";
     gTypedState = ok ? 1 : 2;
@@ -1149,7 +1162,63 @@ struct TextAsk { std::string title, text; int max; };
 static void askText(void *p) {
     std::unique_ptr<TextAsk> a(static_cast<TextAsk *>(p));
     if (const char *t = getenv("NMS_LIVE_TEXT_AUTO")) return typedDone(true, t);   // 离线测试：不弹窗，直接给出这段文字
+    gPanelFor = 1;
     textShow(a->title.c_str(), a->text.c_str(), a->max, typedDone);
+}
+
+static void chatDone(bool ok, const char *text) {
+    gPanelFor = 0;
+    say(ok ? "聊天框确认输入，%zu 字节" : "聊天框取消输入", strlen(text));
+    std::lock_guard<std::mutex> g(gTextLock);
+    if (ok) gChatTyped += text;
+}
+static void askChat() {
+    if (const char *t = getenv("NMS_LIVE_TEXT_AUTO")) return chatDone(true, t);
+    const char *title = G.translate ? G.translate(G.language, "UI_TEXT_CHAT_INPUT", nullptr) : nullptr;
+    gPanelFor = 2;
+    textShow(title && *title && strcmp(title, "UI_TEXT_CHAT_INPUT") ? title : "聊天", "", 80, chatDone);
+}
+static std::u32string decodeUtf8(const std::string &s) {
+    std::u32string r;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        int n = c < 0x80 ? 1 : c >> 5 == 6 ? 2 : c >> 4 == 14 ? 3 : c >> 3 == 30 ? 4 : 0;
+        if (!n || i + n > s.size()) { i++; continue; }   // 坏字节跳过
+        char32_t v = n == 1 ? c : c & (0x7F >> n);
+        for (int k = 1; k < n; k++) v = v << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+        if (v >= 0x20 && v != 0x7F) r += v;   // 不放控制字符，免得被当成按键
+        i += n;
+    }
+    return r;
+}
+
+// 每帧：聊天框刚打开就弹小窗；小窗给出文字后，能放多少放多少，剩下的下一帧接着放
+static void chatFrame() {
+    if (!gChatProblem.empty() || !gTextProblem.empty()) return;
+    char *im = gInputManager(G.app);
+    if (!im) return;
+    bool open = im[kKeyboardText] == 1, was = gChatOpen;
+    gChatOpen = open;
+    if (!open) {
+        if (pthread_main_np() && gPanelFor == 2 && textVisible()) textCancel();   // 聊天框在游戏里关掉了
+        gChatPending.clear();
+        std::lock_guard<std::mutex> g(gTextLock);
+        gChatTyped.clear();
+        return;
+    }
+    if (!was && pthread_main_np()) askChat();
+    {
+        std::lock_guard<std::mutex> g(gTextLock);
+        if (!gChatTyped.empty()) gChatPending += decodeUtf8(gChatTyped), gChatTyped.clear();
+    }
+    if (gChatPending.empty()) return;
+    uint32_t &count = *reinterpret_cast<uint32_t *>(im + kCharCount), cap = *reinterpret_cast<uint32_t *>(im + kCharCap);
+    auto *data = *reinterpret_cast<uint32_t **>(im + kCharData);
+    if (!data || count > cap || cap > 0x10000) { say("待处理字符列表不正常，放弃这次聊天输入"); gChatPending.clear(); return; }
+    size_t n = 0;
+    while (count < cap && n < gChatPending.size()) data[count++] = gChatPending[n++];
+    gChatPending.erase(0, n);
+    if (gChatPending.empty()) say("聊天框文字已全部交给游戏");
 }
 static bool my_ShowText(void *, int, int, const char *title, uint32_t max, const char *text) {
     say("游戏请求输入文字：%s，最多 %u 字", title ? title : "", max);
@@ -1239,6 +1308,20 @@ static void checkText() {
         gTextProblem = "游戏的输入组件已变化";
 }
 
+static void checkChat() {
+    gInputManager = reinterpret_cast<decltype(gInputManager)>(dlsym(RTLD_DEFAULT, "_ZN14cGcApplication15GetInputManagerEv"));
+    if (!gInputManager || !G.app) { gChatProblem = "游戏里找不到输入管理器"; return; }
+    gChatProblem.clear();
+    if (getenv("NMS_LIVE_MOCK")) return;
+    void *im = dlsym(RTLD_DEFAULT, "_ZN15cTkInputManager6UpdateEf"), *dm = dlsym(RTLD_DEFAULT, "_ZN21cTkInputDeviceManager6UpdateEf");
+    void *chat = dlsym(RTLD_DEFAULT, "_ZN16cGcTextChatInput6UpdateEf");
+    if (!im || !dm || !chat) { gChatProblem = "游戏里找不到聊天输入相关的函数"; return; }
+    // 设备管理器在输入管理器后 8 字节；它每帧读列表的个数和数据、拼成文字；聊天框读这段文字，并设“键盘文字输入中”
+    if (!contains(im, 0x40 / 4, 0x91002000) || !contains(dm, 0x480 / 4, 0xB941EE68) || !contains(dm, 0x480 / 4, 0xF940FA74) ||
+        !contains(dm, 0x480 / 4, 0x91084261) || !contains(chat, 0x400 / 4, 0x39C8BC08) || !contains(chat, 0x400 / 4, 0x3900E015))
+        gChatProblem = "游戏的聊天输入已变化";
+}
+
 static bool waitingForSteam(char *p) { return *reinterpret_cast<int *>(p + kTextWaiting) == 1 && !p[kTextOwnKeyboard]; }
 
 static void textFrame() {   // 每帧执行，在游戏线程
@@ -1265,7 +1348,7 @@ static void textFrame() {   // 每帧执行，在游戏线程
         say("%s输入，交给 %zu 个输入组件", state == 1 ? "确认" : "取消", waiting.size());
     }
     // 小窗还开着、游戏却已经不等了（比如用手柄退出了页面），就关掉
-    if (pthread_main_np() && textVisible()) {
+    if (pthread_main_np() && gPanelFor == 1 && textVisible()) {
         gTextIdle = waiting.empty() ? gTextIdle + 1 : 0;
         if (gTextIdle > 30) textCancel();
     } else gTextIdle = 0;
@@ -1276,9 +1359,9 @@ static int gPort = 17777;
 
 static std::string status() {
     char b[512];
-    snprintf(b, sizeof b, "{\"ok\":%s,\"frames\":%llu,\"thread\":%llu,\"threadChanges\":%llu,\"playerOffset\":%d,\"inventoryOffset\":%d,\"textInput\":%s,\"error\":",
+    snprintf(b, sizeof b, "{\"ok\":%s,\"frames\":%llu,\"thread\":%llu,\"threadChanges\":%llu,\"playerOffset\":%d,\"inventoryOffset\":%d,\"textInput\":%s,\"chatInput\":%s,\"error\":",
              gProblem.empty() ? "true" : "false", gFrames.load(), gThread.load(), gThreadChanges.load(), gPlayerOffset, gInventoryOffset,
-             gTextProblem.empty() ? "true" : "false");
+             gTextProblem.empty() ? "true" : "false", gTextProblem.empty() && gChatProblem.empty() ? "true" : "false");
     return b + quote(gProblem) + "}";
 }
 
@@ -1412,12 +1495,15 @@ static void onFrame() {
         say("已接入游戏，主线程=%d，玩家偏移=0x%x，背包偏移=0x%x，%s", pthread_main_np(), gPlayerOffset, gInventoryOffset,
             gProblem.empty() ? "自检通过" : ("自检未通过：" + gProblem).c_str());
         checkText();
-        say("中文输入：%s", gTextProblem.empty() ? "自检通过" : ("停用，" + gTextProblem).c_str());
+        checkChat();
+        say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
+            gTextProblem.empty() && gChatProblem.empty() ? "自检通过" : ("停用（" + (gChatProblem.empty() ? "命名框没通过" : gChatProblem) + "）").c_str());
         std::thread(serve).detach();
     }
     pump();
     keepLocked();
     textFrame();
+    chatFrame();
 }
 
 static void my_RunCallbacks() {

@@ -214,6 +214,16 @@ try:
     typed = open(T + "/typed").read() if os.path.exists(T + "/typed") else ""
     ok("命名框收到中文，只交给正在等的组件", typed == "1:1:晨星号·二型\n", typed)
     ok("记下了输入过程", "已接管 Steam 文字输入" in log() and "确认输入，交给 1 个输入组件" in log(), log()[-600:])
+    # 聊天框：打开时弹小窗，确认后把字逐个放进游戏的待处理字符列表，列表满了分几帧放
+    game(("chat", 0, -1, 0, 0, 1))
+    for _ in range(100):
+        if "已全部交给游戏" in log(): break
+        time.sleep(.02)
+    time.sleep(.2)
+    chat = open(T + "/chat").read() if os.path.exists(T + "/chat") else ""
+    ok("聊天框收到中文", chat == "晨星号·二型", chat)
+    ok("聊天框自检通过", json.loads(http("/api/status")[1])["chatInput"])
+    game(("chat", 0, -1, 0, 0, 0))
     # 货币
     cash = lambda **k: json.loads(http("/api/money?" + urllib.parse.urlencode(k), "POST", {"X-NMS-Live": "1"})[1])
     wallet = lambda: json.loads(http("/api/state")[1])["money"]
