@@ -1,5 +1,5 @@
 """离线测试：用模拟游戏走通 启动程序 -> 模块 -> 网页接口。不接触真实游戏和真实存档。"""
-import json, os, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import json, math, os, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="nms-live-test-")
@@ -237,6 +237,36 @@ try:
     ok("货币可以改少、改成 0", cash(kind=0, value=5)["value"] == 5 and cash(kind=2, value=0)["ok"] and wallet() == [5, 3000000000, 0], wallet())
     for k in (dict(kind=3, value=1), dict(kind=-1, value=1), dict(value=1), dict(kind=0), dict(kind=0, value=""), dict(kind=0, value="-1"), dict(kind=0, value="1.5"), dict(kind=0, value="4294967296"), dict(kind=0, value="9" * 30)):
         ok(f"拒绝错误的货币参数 {k}", not cash(**k)["ok"] and wallet() == [5, 3000000000, 0])
+    # 找热点：用同一套算式把整颗假行星逐格穷举一遍，核对模块只走附近格子时没有漏、没有多
+    def spots(r=65536., ua=3):
+        N, out = int(r * math.pi / 900 + .5), []
+        for i in range(N + 1):
+            t0 = i * math.pi / N; n = r * math.sin(t0) * 2 * math.pi / 900; c = int(n)
+            for j in range(1, c + 1) if c else (0, 1):
+                for k in range(2):
+                    h = (i * 7919 + j * 104729 + k * 31 + ua) * 2654435761 & 0xFFFFFFFF; h ^= h >> 15
+                    t = t0 + ((h & 255) / 255 - .5) * .9 * 900 / r; q = (j + ((h >> 8 & 255) / 255 - .5) * .9) * 2 * math.pi / n if n > 0 else 0
+                    out.append((1 << (h >> 16) % 5, (h >> 20) % 4, (math.sin(t) * math.sin(q), math.cos(t), math.sin(t) * math.cos(q))))
+        return out
+    world = spots()
+    def stand(lat, lon, planet=2):   # 站在给定经纬度，面朝北
+        a, o = math.radians(lat), math.radians(lon)
+        u = (math.cos(a) * math.sin(o), math.sin(a), math.cos(a) * math.cos(o)); n = (-math.sin(a) * math.sin(o), math.cos(a), -math.sin(a) * math.cos(o))
+        open(T + "/here.new", "w").write(" ".join(map(str, (planet, *(65600 * v for v in u), *n)))); os.rename(T + "/here.new", T + "/here"); time.sleep(.1)
+        return u, n
+    hot = lambda q="": json.loads(http("/api/hotspots" + q)[1])
+    for lat, lon, far in ((0, 0, 5000), (12, 359.9, 8000), (-35, 180, 20000), (89.9, 10, 6000), (-88, 200, 9000), (60, -90, 60000), (80, 5, 60000)):
+        u, n = stand(lat, lon); r = hot(f"?range={far}")
+        arc = lambda d: math.acos(max(-1, min(1, sum(a * b for a, b in zip(u, d))))) * 65536
+        need = [w for w in world if arc(w[2]) < far - 20]; got = {(k, g, x // 8, y // 8, z // 8) for k, g, _, x, y, z in r["list"]}
+        lost = [w for w in need if not any((w[0], w[1], (round(w[2][0] * 65536) + a) // 8, (round(w[2][1] * 65536) + b) // 8, (round(w[2][2] * 65536) + c) // 8) in got for a in (0, -4, 4) for b in (0, -4, 4) for c in (0, -4, 4))]
+        ok(f"热点不漏不多：纬度 {lat} 经度 {lon} 范围 {far}", not lost and len(need) <= len(r["list"]) <= len([w for w in world if arc(w[2]) < far + 20]) and len(need) > 50, (len(need), len(r["list"]), lost[:3]))
+    u, n = stand(0, 0); r = hot()
+    ok("热点：行星编号、位置、种类", r["planet"] == "30BE0002804D0E" and abs(r["pos"][2] - 65600) < 1 and r["kinds"] == {"2": "EX_BLUE", "4": "CAVE1", "8": "SAND1", "16": "GAS1", "32": ""} and "list" not in r, r)
+    ok("热点：面朝北时右手边是东", r["look"][1] > .99 and r["right"][0] > .99, r)
+    ok("热点：范围有上限", len(hot("?range=99999999")["list"]) == len(hot("?range=60000")["list"]))
+    stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
+    stand(0, 0)
     ok("没有面板标记不能改货币", http("/api/money?kind=0&value=1", "POST")[0] == 403 and wallet()[0] == 5)
     ok("没有面板标记不能修复", http("/api/repair?choice=5&sub=1&all=1", "POST")[0] == 403)
     ok("没有面板标记的修改被拒", http("/api/set?choice=0&sub=-1&x=0&y=0&id=FUEL1&amount=1", "POST")[0] == 403)

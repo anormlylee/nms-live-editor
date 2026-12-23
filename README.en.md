@@ -28,7 +28,7 @@ To turn it off, clear the launch option. Game files are never modified. The pane
 
 ## Which inventories are shown
 
-The sidebar is a collapsible tree: "Items & Technology" contains the Exosuit, starships, multi-tools, exocraft and freighter; starships and multi-tools list each one you own, and the freighter splits into the ship itself and its storage containers. Currencies are a separate entry.
+The sidebar is a collapsible tree: "Items & Technology" contains the Exosuit, starships, multi-tools, exocraft and freighter; starships and multi-tools list each one you own, and the freighter splits into the ship itself and its storage containers. Currencies and the hotspot finder are separate entries.
 
 The panel follows the game's own inventory screen, using the game's own checks:
 
@@ -45,6 +45,7 @@ The panel follows the game's own inventory screen, using the game's own checks:
 - Install technology: select a technology slot to list everything that can be installed there. Upgrade modules can be installed directly: pick a module, then pick which of its stats should be at its maximum; the other stats are made as many and as high as possible too. If a game update changes the algorithm, the choice is withdrawn and the module is rolled at random, with a note in the log.
 - Repair: damaged technology, damaged slots and slots blocked by broken parts, one at a time or the whole inventory, at no material cost.
 - Currencies: Units, Nanites and Quicksilver, each from 0 to 4,294,967,295. Changes do not count towards "total earned" statistics.
+- Hotspot finder: lists the mineral, gas and electromagnetic hotspots around you on the current planet. Pick several kinds and classes at once, and optionally require other hotspots within a given distance, e.g. "S-class Activated Indium with a power hotspot within 1000 u". Click a result for live distance, direction and coordinates (the same coordinates the Analysis Visor shows). Hotspots come from the game's own functions; this is read-only and never touches your save. Search radius is up to 60,000 u.
 - Lock amount: lock an item and its stack is filled to the maximum and topped up again whenever it goes down, even if it is used up, sold, discarded or moved away (the original slot is refilled). Empty slots and technology cannot be locked. A lock is released automatically if the slot gets a different item, if the item is gone from its slot after loading or dying, or when you return to the save selection screen. Locks are not kept across game restarts.
 - Packaged technology: technology dismantled from your gear into an item shows its original name, marked as removed ("已拆下"), and can be locked, removed or replaced.
 - Charge: only technology the game treats as chargeable shows a percentage and a "fill" button.

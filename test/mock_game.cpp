@@ -1,5 +1,6 @@
 // 模拟游戏：导出与真实游戏同名的函数，用来离线测试模块、网页接口和启动程序。
 #include <unistd.h>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -153,7 +154,7 @@ struct __attribute__((visibility("default"))) cGcApplicationSimulationState { vi
 struct __attribute__((visibility("default"))) cGcApplicationGameModeSelectorState { virtual void a(); }; void cGcApplicationGameModeSelectorState::a() {}
 struct cGcApplicationLocalLoadState { virtual void a(); }; void cGcApplicationLocalLoadState::a() {}
 static cGcApplicationSimulationState playState; static cGcApplicationGameModeSelectorState menuState; static cGcApplicationLocalLoadState loadState;
-struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); X char *GetInputManager(); };
+struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); X char *GetInputManager(); X struct cGcCameraManager *GetCameraManager(); };
 bool cGcApplication::IsSimulationShuttingDown() const { return false; }
 cGcGameState *cGcApplication::GetGameState() { return reinterpret_cast<cGcGameState *>(gs); }
 cGcSimulation *cGcApplication::GetSimulation() { return reinterpret_cast<cGcSimulation *>(sim); }
@@ -198,6 +199,52 @@ X inline ISteamUtils *SteamUtils() {
     static SteamContext s_CallbackCounterAndContext = {[](void *c) { *static_cast<ISteamUtils **>(c) = gUtils; }, 0, {}};
     return *static_cast<ISteamUtils **>(SteamInternal_ContextInit(&s_CallbackCounterAndContext));
 }
+// 热点：假行星按同样的网格放热点，每格 2 个；测试脚本用同一套算式逐格穷举来核对。玩家位置和朝向从 here 文件读
+struct cTkVector3 { typedef float V __attribute__((vector_size(16))); V v; };
+struct cTkBigPos { cTkVector3 a, b; };
+struct cGcCameraManager { struct M { cTkVector3 m[5]; }; X M GetActiveHeadMatrix() const; X cTkVector3 GetNormalisedScreenPos(cTkBigPos const &) const; };
+struct cGcSolarSystem { X unsigned long GetUA() const; };
+struct cGcGalaxyAttributeGenerator { X static cTkVector3 GetStarSystemSunRotationAxis(unsigned long); };
+struct cGcBinoculars { X void UpdateMineralViewUI(cGcNGuiLayer *); };
+void cGcBinoculars::UpdateMineralViewUI(cGcNGuiLayer *) {}
+namespace TkStd { template <class T, int N> struct stack_buffer {}; template <class T, int N, class A> struct tk_vector { T own[16]; uint32_t cap, size; T *ptr; }; }
+enum eLinkNetworkType { LN = 99 }; enum eHotspotType { HT = 99 };
+struct cGcRegionHotspots {
+    struct sHotspot { cTkVector3 dir; float r, gap[3]; int type, grade; float yield, extra, size, handle[3]; };
+    typedef TkStd::tk_vector<sHotspot, -1, TkStd::stack_buffer<sHotspot, 16>> List;
+    X static cTkVector3 GetSphericalPolarCoord(cTkVector3 const &, cTkVector3 const &);
+    X static char *GetHotspotsTable();
+    X static void GetNearbyHotspots(unsigned long, cTkVector3 const &, List &);
+    X static void GenerateHotspotsForPole(unsigned long, float, int, int, List &);
+    X static TkID<128> GetHotpotSubstanceID(eLinkNetworkType, eHotspotType, unsigned long);
+};
+static char kSys[0x51A000], kSpots[0x400]; static float kHere[6] = {0, 65536, 0, 0, 0, 1};   // 相对行星中心的位置、朝向
+static const int kWorld = 2;   // 离玩家最近的是第 3 颗行星，中心在 (5000, -300, 70) + 1024 的整数倍
+static cGcCameraManager kEyes;
+cGcCameraManager *cGcApplication::GetCameraManager() { return &kEyes; }
+cGcCameraManager::M cGcCameraManager::GetActiveHeadMatrix() const {
+    float *h = kHere; M o{}; cTkVector3::V back{-h[3], -h[4], -h[5]}, up{h[0], h[1], h[2]};
+    o.m[0].v = {up[1] * back[2] - up[2] * back[1], up[2] * back[0] - up[0] * back[2], up[0] * back[1] - up[1] * back[0]};
+    o.m[0].v /= __builtin_sqrtf(o.m[0].v[0] * o.m[0].v[0] + o.m[0].v[1] * o.m[0].v[1] + o.m[0].v[2] * o.m[0].v[2]); o.m[2].v = back;
+    o.m[3].v = {h[0] + 5000 - 4096, h[1] - 300, h[2] + 70}; o.m[4].v = {4096, 0, 0}; return o; }
+cTkVector3 cGcCameraManager::GetNormalisedScreenPos(cTkBigPos const &p) const { M o = GetActiveHeadMatrix(); auto d = (p.a.v - o.m[3].v) * o.m[0].v; return {{.5f + (d[0] + d[1] + d[2]) / 200, .5f, 0, 0}}; }
+unsigned long cGcSolarSystem::GetUA() const { return 0x20BE0002804D0Eul & 0xFFFFFFFFFFFFFul; }
+cTkVector3 cGcGalaxyAttributeGenerator::GetStarSystemSunRotationAxis(unsigned long) { return {{0, 1, 0, 0}}; }
+cTkVector3 cGcRegionHotspots::GetSphericalPolarCoord(cTkVector3 const &, cTkVector3 const &p) { float r = sqrtf(p.v[0] * p.v[0] + p.v[1] * p.v[1] + p.v[2] * p.v[2]); return {{r, acosf(p.v[1] / r), atan2f(p.v[0], p.v[2]), 0}}; }
+char *cGcRegionHotspots::GetHotspotsTable() { *reinterpret_cast<float *>(kSpots + 0x360) = 900; return kSpots; }
+void cGcRegionHotspots::GenerateHotspotsForPole(unsigned long ua, float r, int i, int j, List &l) {
+    double t0 = i * M_PI / int(r * M_PI / 900 + .5), n = r * sin(t0) * 2 * M_PI / 900;
+    for (int k = 0; k < 2; k++) {
+        unsigned h = (i * 7919u + j * 104729u + k * 31u + unsigned(ua >> 52)) * 2654435761u; h ^= h >> 15;
+        double t = t0 + ((h & 255) / 255. - .5) * .9 * 900 / r, p = n > 0 ? (j + ((h >> 8 & 255) / 255. - .5) * .9) * 2 * M_PI / n : 0; sHotspot s{};
+        s.dir.v = {float(sin(t) * sin(p)), float(cos(t)), float(sin(t) * cos(p)), 0}; s.r = r; s.type = 1 << (h >> 16) % 5; s.grade = (h >> 20) % 4; s.size = 80 + (h >> 24) % 100;
+        l.ptr[l.size++] = s; } }
+void cGcRegionHotspots::GetNearbyHotspots(unsigned long ua, cTkVector3 const &, List &l) { GenerateHotspotsForPole(ua, 65536, 50, 1, l); }
+TkID<128> cGcRegionHotspots::GetHotpotSubstanceID(eLinkNetworkType n, eHotspotType t, unsigned long) { TkID<128> o{}; if (n == 1 && t < 32) strcpy(o.s, t == 2 ? "EX_BLUE" : t == 4 ? "CAVE1" : t == 8 ? "SAND1" : "GAS1"); return o; }
+static void look() { FILE *f = fopen((std::string(getenv("HOME") ?: ".") + "/here").c_str(), "r"); if (!f) return;
+    float h[6]; int n; if (fscanf(f, "%d %f %f %f %f %f %f", &n, h, h + 1, h + 2, h + 3, h + 4, h + 5) == 7) memcpy(kHere, h, sizeof h), *reinterpret_cast<int *>(kSys + 0x5196D0) = n; fclose(f); }
+static void solar() { *reinterpret_cast<int *>(kSys + 0x2544) = 5; *reinterpret_cast<int *>(kSys + 0x5196D0) = kWorld;
+    float c[4] = {5000, -300, 70, 0}; memcpy(kSys + kWorld * 0xD9170 + 0xDA300, c, 16); *reinterpret_cast<char **>(sim + 0x25E0A0) = kSys; }
 // 输入组件：开头是 Steam 的 714 号回调对象，指向组件自己；0x678 是等待状态，0xDFC 表示改用游戏自己的键盘
 struct GamepadTextInputDismissed_t { bool submitted; uint32_t length, app; };
 struct cGcFrontendTextInput {
@@ -257,6 +304,7 @@ int main(int argc, char **argv) {
     gApplication.data = gs; gApplication.state = &playState;
     static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
+    solar();
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
     for (auto &r : S) for (auto &s : r) init(s);
     for (auto &s : T) init(s);
@@ -276,5 +324,5 @@ int main(int argc, char **argv) {
     delete gGone;   // 登记后又注销的输入组件，不该再收到结果
     cTkUserServiceSteam u{}; volatile int junk = 0;
     *reinterpret_cast<uint32_t *>(gInput + 0x1F0) = 4; *reinterpret_cast<uint32_t **>(gInput + 0x1F8) = gChars;
-    for (;;) { takeChars(); obey(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
+    for (;;) { takeChars(); obey(); look(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

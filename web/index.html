@@ -47,6 +47,11 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 #msg{min-height:1.5em}#msg.bad{color:var(--bad)}#msg.good{color:var(--sub)}
 .money{display:grid;grid-template-columns:max-content max-content minmax(6em,12em) max-content max-content;gap:10px 12px;align-items:center}.money input{margin:0}.money b{font-weight:500}.money span{color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
 .empty{color:var(--dim);max-width:32em}
+.ask{border-top:1px solid var(--line);padding:12px 0;display:flex;flex-direction:column;gap:10px;align-items:flex-start}.ask h3{margin:0;font-size:14px}.ask label{display:flex;align-items:center;gap:10px}.ask input{width:8em;margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips span{flex-basis:100%;color:var(--dim);font-size:13px}.chips button{padding:4px 12px}.chips button[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:#1b1407;font-weight:600}
+#hotList{display:flex;flex-direction:column;gap:4px;margin-top:10px}
+.spot{display:grid;grid-template-columns:minmax(0,1fr) auto 7em;gap:2px 14px;text-align:left;background:var(--pane);font-variant-numeric:tabular-nums}.spot b{font-weight:600}.spot span{color:var(--text)}.spot small{grid-column:1/-1;color:var(--dim)}.spot[aria-pressed=true]{border-color:var(--hot)}
+#arrow{font-size:72px;line-height:1.1;text-align:center;color:var(--hot);transition:transform .3s}#goalFar{font-size:26px;color:var(--text);text-align:center;font-variant-numeric:tabular-nums}#goalTurn{text-align:center;color:var(--text)}aside h2{margin:10px 0 0}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
 </style>
 </head>
@@ -77,7 +82,7 @@ function tree(){
   return[{id:'inventory',name:'物品&技术栏',kids:[...of('suit').map(leaf),...dir('ships','飞船',of('ship').map(leaf)),...dir('tools','多用途工具',of('tool').map(leaf)),
       ...dir('vehicles','载具',of('vehicle').map(g=>({...leaf(g),now:false}))),
       ...dir('freighters','货船',[...body.length?[{key:'freighter',name:'本体',stores:body}]:[],...boxes.length?[{key:'boxes',name:'贮藏箱',stores:boxes}]:[]])]},
-    ...state.money?[{key:'money',name:'货币'}]:[]]
+    ...state.money?[{key:'money',name:'货币'}]:[],{key:'hot',name:'找热点'}]
 }
 const pages=(t=tree())=>t.flatMap(n=>n.kids?pages(n.kids):[n])
 let shut=new Set;try{shut=new Set(JSON.parse(localStorage.shut||'[]'))}catch{}   // 收起的目录，刷新后仍记得
@@ -88,7 +93,7 @@ function drawNav(){
   navWas=sig;const focus=document.activeElement?.dataset?.nav
   const has=n=>n.key===group||!!n.kids?.some(has)
   const row=(n,d)=>{const id=n.key||n.id,open=!shut.has(id)
-    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide()}}},el('span',{textContent:n.name}))
+    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot()}}},el('span',{textContent:n.name}))
     b.dataset.nav=id;b.style.paddingLeft=8+d*14+'px'
     if(n.now&&/^(ship|tool)/.test(id))b.append(el('small',{textContent:'当前'}))
     if(!n.kids){b.className='leaf';if(id===group)b.setAttribute('aria-current','page');return el('li',{},b)}
@@ -114,7 +119,108 @@ async function setMoney(kind,value,box){
   busy=false;if(r.ok)box.value='';await poll(true)
   show(r.ok,r.ok?`${MONEY[kind]}已改为 ${r.value.toLocaleString('en-US')}`:r.error)
 }
+// 找热点：模块给出行星、玩家位置朝向和一定范围内的全部热点，筛选、组合和指路都在网页里算
+const POWER='POWER',FAR=60000
+let hot=null,spots=null,hits=[],goal=null,hotBusy=false,hotNote='',want={kind:[],grade:[3],by:[POWER],byGrade:[],gap:1000,range:10000}
+try{want={...want,...JSON.parse(localStorage.hot||'{}')}}catch{}
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],unit=a=>{const l=Math.sqrt(dot(a,a))||1;return a.map(v=>v/l)}
+const arc=(a,b)=>Math.acos(Math.max(-1,Math.min(1,dot(unit(a),unit(b)))))*hot.radius
+const gapOf=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])
+const where=p=>{const s=v=>(v<0?'-':'+')+Math.abs(v).toFixed(2);return s(Math.atan2(p[1],Math.hypot(p[0],p[2]))*180/Math.PI)+', '+s(Math.atan2(p[0],p[2])*180/Math.PI)}   // 与分析面甲显示的坐标算法相同
+const turn=p=>{const u=unit(hot.pos),d=p.map((v,k)=>v-dot(p,u)*u[k]);return Math.atan2(dot(d,hot.right),dot(d,hot.look))*180/Math.PI}   // 正数在右手边
+const turnText=a=>Math.abs(a)<6?'正前方':Math.abs(a)>174?'正后方':`向${a>0?'右':'左'}转 ${Math.round(Math.abs(a))}°`
+const idOf=t=>t===1?POWER:hot.kinds[t]
+const kindName=id=>id===POWER?'电磁能量':name(id)
+const far=n=>Math.round(n).toLocaleString('en-US')+' u'
+const spotName=s=>`${kindName(s.id)} ${'CBAS'[s.grade]} 级`
+const kindsHere=()=>[...new Set([2,4,8,16,32].map(t=>hot.kinds[t]).filter(Boolean)),POWER]
+function saveWant(){try{localStorage.hot=JSON.stringify(want)}catch{}}
+async function pollHot(){
+  if(group!=='hot'||document.hidden||hotBusy||!state)return
+  let r;try{r=await(await fetch('/api/hotspots')).json()}catch{r={ok:false,old:true}}
+  if(group!=='hot'||!state)return
+  if(!r.ok){hotNote=r.old?'读不到热点。如果刚更新过修改器，存档后重启一次游戏即可。':r.error;hot=spots=goal=null;hits=[];drawHot();drawGuide();return}
+  const moved=hot?.planet!==r.planet;hot=r;hotNote=''
+  if(moved){spots=goal=null;hits=[];$('main').replaceChildren();drawHot();return search()}
+  drawHot();drawGuide()
+}
+async function search(){
+  if(hotBusy||!hot)return
+  hotBusy=true;$('hotGo').disabled=true;$('hotSay').textContent='正在搜索'
+  let r;try{r=await(await fetch('/api/hotspots?range='+want.range)).json()}catch{r={ok:false,error:'连不上游戏'}}
+  hotBusy=false;if(!$('hotGo'))return;$('hotGo').disabled=false
+  if(!r.ok||!r.list){$('hotSay').textContent=r.error||'没有读到热点';return}
+  hot=r;goal=null;spots=r.list.map(([t,grade,size,x,y,z])=>({id:idOf(t),grade,size,p:[x,y,z]})).filter(s=>s.id);sift()
+}
+// 逐个热点看条件：种类和等级对得上，并且“附近还要有”里选的每一种，都在限定距离内至少有一个
+function sift(){
+  if(!spots)return
+  const by=want.by,ok=(s,g)=>!g.length||g.includes(s.grade),near=Math.max(1,want.gap),box=new Map,at3=p=>p.map(v=>Math.floor(v/near))
+  for(const s of spots)if(by.includes(s.id)&&ok(s,want.byGrade)){const k=at3(s.p).join();box.has(k)?box.get(k).push(s):box.set(k,[s])}
+  const main=spots.filter(s=>want.kind.includes(s.id)&&ok(s,want.grade))
+  hits=[]
+  for(const s of main){
+    const[a,b,c]=at3(s.p),pals=[]
+    for(let x=-1;x<2;x++)for(let y=-1;y<2;y++)for(let z=-1;z<2;z++)for(const o of box.get([a+x,b+y,c+z].join())||[]){const d=gapOf(s.p,o.p);if(o!==s&&d<=near)pals.push({...o,d})}
+    if(by.every(id=>pals.some(o=>o.id===id)))hits.push({...s,pals:pals.sort((m,n)=>m.d-n.d)})
+  }
+  hits.sort((a,b)=>arc(hot.pos,a.p)-arc(hot.pos,b.p))
+  const gone=want.kind.filter(id=>!kindsHere().includes(id)),what=`${far(want.range)} 范围内`
+  let say
+  if(!want.kind.length)say='先在“要找的”里选至少一种。'
+  else if(gone.length&&gone.length===want.kind.length)say=`这颗行星没有${gone.map(kindName).join('、')}。`
+  else if(hits.length)say=`${what}找到 ${hits.length} 处，由近到远${hits.length>100?'列出前 100 处':'排列'}。`
+  else if(!main.length)say=`${what}没有符合种类和等级的热点，可以加大搜索范围。`
+  else{
+    const others=spots.filter(s=>by.includes(s.id)&&ok(s,want.byGrade)).slice(0,20000);let best=null
+    if(by.length===1)for(const m of main.slice(0,300))for(const o of others)if(o.p!==m.p){const d=gapOf(m.p,o.p);if(!best||d<best)best=d}
+    say=`${what}有 ${main.length} 处符合种类和等级，但附近 ${far(want.gap)} 内没有凑齐${by.map(kindName).join('、')}。${best?`最近的一处相距 ${far(best)}。`:''}`
+  }
+  $('hotSay').textContent=say
+  $('hotList').replaceChildren(...hits.slice(0,100).map(h=>{
+    const b=el('button',{className:'spot',onclick(){goal=h;for(const c of $('hotList').children)c.setAttribute('aria-pressed',c===b);drawGuide();$('side').scrollIntoView({block:'nearest'})}},
+      el('b',{textContent:spotName(h)}),el('span',{className:'far'}),el('span',{className:'turn'}),
+      el('small',{textContent:'坐标 '+where(h.p)+(by.length?'。附近有 '+by.map(id=>{const o=h.pals.find(v=>v.id===id);return`${spotName(o)}，相距 ${far(o.d)}`}).join('；'):'')}))
+    b.setAttribute('aria-pressed',goal?.p.join()===h.p.join());return b}))
+  drawHot();drawGuide()
+}
+function chips(label,list,key){
+  return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...list.map(([v,t])=>{
+    const b=el('button',{textContent:t,onclick(){want[key]=want[key].includes(v)?want[key].filter(k=>k!==v):[...want[key],v];b.setAttribute('aria-pressed',want[key].includes(v));saveWant();sift()}})
+    b.setAttribute('aria-pressed',want[key].includes(v));return b}))
+}
+function drawHot(){
+  const m=$('main')
+  if(!hot){if($('hotHere')||!$('hotWait'))m.replaceChildren(el('h2',{textContent:'找热点'}),el('p',{id:'hotWait',className:'empty'}));$('hotWait').textContent=hotNote||'正在读取当前行星';return}
+  if(!$('hotHere')){
+    const kinds=kindsHere().map(id=>[id,kindName(id)]),grades=[3,2,1,0].map(g=>[g,'CBAS'[g]+' 级'])
+    const num=(key,t,max)=>{const n=el('input',{type:'number',min:1,max,value:want[key]});n.onchange=()=>{const v=Math.min(max,Math.max(1,Math.round(+n.value)||want[key]));n.value=want[key]=v;saveWant();key==='range'?search():sift()};return el('label',{},t,n)}
+    m.replaceChildren(el('h2',{textContent:'找热点'}),el('p',{id:'hotHere',className:'empty'}),
+      el('section',{className:'ask'},el('h3',{textContent:'要找的'}),chips('种类，可多选',kinds,'kind'),chips('等级，可多选，不选就是不限',grades,'grade')),
+      el('section',{className:'ask'},el('h3',{textContent:'附近还要有'}),chips('种类，可多选，选中的每一种都要有；不选就不要求',kinds,'by'),chips('等级，可多选，不选就是不限',grades,'byGrade'),num('gap','相距不超过（u）',20000)),
+      el('section',{className:'ask'},num('range',`搜索范围，以你为中心（u），最多 ${FAR.toLocaleString('en-US')}`,FAR),el('button',{id:'hotGo',className:'go',textContent:'以当前位置重新搜索',onclick:search})),
+      el('p',{id:'hotSay',className:'empty',role:'status'}),el('div',{id:'hotList'}))
+    if(spots)return sift()
+  }
+  $('hotHere').textContent=`这颗行星有：${kindsHere().filter(k=>k!==POWER).map(kindName).join('、')}。你的坐标 ${where(hot.pos)}`
+  ;[...$('hotList').children].forEach((b,k)=>{b.querySelector('.far').textContent=far(arc(hot.pos,hits[k].p));b.querySelector('.turn').textContent=turnText(turn(hits[k].p))})
+}
+function drawGuide(){
+  const side=$('side')
+  if(!goal||!hot){side.replaceChildren(el('p',{textContent:'点一处结果，这里会实时指路。只读取游戏数据，不改动存档。'}));return}
+  if(!$('goalFar')||side.goal!==goal){
+    side.goal=goal
+    side.replaceChildren(el('h3',{textContent:spotName(goal)}),el('div',{id:'arrow',textContent:'↑',ariaHidden:'true'}),el('p',{id:'goalFar'}),el('p',{id:'goalTurn'}),
+      el('p',{textContent:`目标坐标 ${where(goal.p)}`}),el('p',{id:'goalHere'}),
+      ...goal.pals.length?[el('h2',{textContent:'它附近的热点'}),...goal.pals.slice(0,8).map(o=>el('button',{textContent:`${spotName(o)}，相距 ${far(o.d)}`,title:'改为给这一处指路',onclick(){goal={...o,pals:[]};drawGuide()}}))]:[])
+  }
+  const d=arc(hot.pos,goal.p),a=turn(goal.p)
+  $('arrow').style.transform=`rotate(${a}deg)`;$('goalFar').textContent=far(d)
+  $('goalTurn').textContent=d<Math.max(60,goal.size/2)?'已经在热点范围内，用分析面甲的勘测模式找最高点':turnText(a)
+  $('goalHere').textContent=`你的坐标 ${where(hot.pos)}`
+}
 function drawMain(){
+  if(group==='hot')return drawHot()
   if(group==='money'&&state.money)return drawMoney()
   const all=pages(),find=k=>all.find(p=>p.key===k&&p.stores),g=find(group)||group==='boxes'&&find('freighter')||all[0]   // 贮藏箱离得太远会消失，退回货船本体
   group=g.key
@@ -142,6 +248,7 @@ function drawMain(){
 function draw(){drawMain();drawNav()}
 function drawSide(){
   const side=$('side')
+  if(state&&group==='hot')return drawGuide()
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
   msg.setAttribute('role','status')
@@ -220,7 +327,7 @@ async function poll(force){
   const now=mark();if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }
 fetch('/items.json').then(r=>r.json()).then(j=>{items=j;byId=new Map(j.map(i=>[i[0],i]));last='';poll()})
-drawSide();setInterval(()=>document.hidden||poll(),1000);document.onvisibilitychange=()=>document.hidden||poll()
+drawSide();setInterval(()=>document.hidden||poll(),1000);setInterval(pollHot,500);document.onvisibilitychange=()=>document.hidden||poll()
 </script>
 </body>
 </html>

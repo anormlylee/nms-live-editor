@@ -6,7 +6,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
-names -= text | chat
+hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
+names -= text | chat | hot
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -15,7 +16,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -35,6 +36,15 @@ with tempfile.TemporaryDirectory() as t:
                               ("_ZN21cTkInputDeviceManager6UpdateEf", 0x480, (0xB941EE68, 0xF940FA74, 0x91084261)),
                               ("_ZN16cGcTextChatInput6UpdateEf", 0x400, (0x39C8BC08, 0x3900E015))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); clost += [f"{n} 的指令"] if any(v not in w for v in want) else []
+        f.close()
+    # 找热点：分析面甲取“离玩家最近的行星和它的位置”的指令，以及热点结构里产地、种类、等级、半径的位置
+    hlost = sorted(hot - sym.keys())
+    if not hlost:
+        f = open(thin, "rb")
+        for n, size, want in (("_ZN13cGcBinoculars19UpdateMineralViewUIEP12cGcNGuiLayer", 0x300, (0x91496008, 0xF9705108, 0x91546109, 0xB956D129, 0xB9654508, 0x52922E0A, 0x72A001AA, 0x91434109, 0x3DE8C120)),
+                              ("_ZN17cGcRegionHotspots17GetNearbyHotspotsEmRK10cTkVector3RN5TkStd9tk_vectorINS_8sHotspotELin1ENS3_12stack_bufferIS5_Li16EEEEE", 0x49C, (0xBD436100,)),
+                              ("_ZN17cGcRegionHotspots15GenerateHotspotEmfiiR14cTkPersonalRNGRNS_8sHotspotE", 0x358, (0xB9002269, 0xB9002668, 0xBD003265, 0xBD001268))):
+            f.seek(sym[n]); w = array.array("I", f.read(size)); hlost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
     if missing: sys.exit("不兼容，找不到：" + "、".join(sorted(missing)))
     f = open(thin, "rb")
@@ -84,4 +94,5 @@ good = None not in (player, inv, tool, vehicle) and not lost and calls
 print("兼容" if good else "不兼容，需要重新适配")
 print("中文输入（命名框）：" + ("兼容" if not tlost else "不兼容，会自动停用这一项：" + "、".join(tlost)))
 print("中文输入（聊天框）：" + ("兼容" if not tlost and not clost else "不兼容，会自动停用这一项：" + "、".join(clost or ["命名框那一项不兼容"])))
+print("找热点：" + ("兼容" if not hlost else "不兼容，会自动停用这一项：" + "、".join(hlost)))
 sys.exit(not good)

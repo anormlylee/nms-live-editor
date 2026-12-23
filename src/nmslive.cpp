@@ -17,6 +17,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1133,6 +1134,138 @@ static std::string tune(const Args &a, const std::string &op) {
     return "{\"ok\":true,\"count\":" + std::to_string(now) + ",\"skipped\":" + std::to_string(skipped) + "}";
 }
 
+// ---------------------------------------------------------------- 找热点
+// 行星上的热点（电磁、矿物、气体）只由行星编号和网格编号决定：每 900 单位一格，每格 1 到 3 个。
+// 这里按网格逐格请游戏自己生成，列出玩家周围一定范围内的全部热点；只读，不改动任何东西。
+typedef float V4 __attribute__((vector_size(16)));
+struct Hotspot { V4 dir; float planet, gap[3]; int32_t type, grade; float yield, extra, size, handle[3]; };   // 类型是位标记：1 电磁，2、4、8 矿物，16、32 气体
+static_assert(sizeof(Hotspot) == 0x40, "布局不符");
+struct HotspotList { Hotspot own[16]; uint32_t cap, size; Hotspot *ptr; };
+struct Matrix { V4 right, up, at, pos, offset; };   // 真实位置是 pos + offset
+static_assert(sizeof(Matrix) == 0x50 && offsetof(HotspotList, cap) == 0x400, "布局不符");
+static struct {
+    void *(*cameras)(void *);
+    Matrix (*camera)(const void *);
+    V4 (*screen)(const void *, const V4 *);                  // 某个位置落在屏幕哪里
+    uint64_t (*system)(const void *);                        // 当前星系的编号
+    V4 (*axis)(uint64_t);                                    // 星系转轴，网格以它为南北极
+    V4 (*polar)(const V4 *, const V4 *);                     // 结果依次是半径、与北极的夹角、经度
+    char *(*table)();
+    void (*near)(uint64_t, const V4 *, HotspotList *);
+    void (*cell)(uint64_t, float, int, int, HotspotList *);
+    RawId (*kind)(int, int, uint64_t);                       // 某类热点在这颗行星上产什么
+} H;
+static std::string gHotProblem = "还没检查";   // 非空时只停用找热点，不影响别的功能
+static const int kSystem = 0x60A0, kPlanets = 0x2544, kNearest = 0x16D0, kPlanetSize = 0xD9170, kPlanetPos = 0xA300, kSpacing = 0x360;
+static const int kMostRange = 60000;
+
+static void checkHotspots() {
+    std::string lost;
+    auto get = [&](auto &out, const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到热点相关的函数";
+        out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
+    };
+    void *view;
+    get(H.cameras, "_ZN14cGcApplication16GetCameraManagerEv");
+    get(H.camera, "_ZNK16cGcCameraManager19GetActiveHeadMatrixEv");
+    get(H.screen, "_ZNK16cGcCameraManager22GetNormalisedScreenPosERK9cTkBigPos");
+    get(H.system, "_ZNK14cGcSolarSystem5GetUAEv");
+    get(H.axis, "_ZN27cGcGalaxyAttributeGenerator28GetStarSystemSunRotationAxisEm");
+    get(H.polar, "_ZN17cGcRegionHotspots22GetSphericalPolarCoordERK10cTkVector3S2_");
+    get(H.table, "_ZN17cGcRegionHotspots16GetHotspotsTableEv");
+    get(H.near, "_ZN17cGcRegionHotspots17GetNearbyHotspotsEmRK10cTkVector3RN5TkStd9tk_vectorINS_8sHotspotELin1ENS3_12stack_bufferIS5_Li16EEEEE");
+    get(H.cell, "_ZN17cGcRegionHotspots23GenerateHotspotsForPoleEmfiiRN5TkStd9tk_vectorINS_8sHotspotELin1ENS0_12stack_bufferIS2_Li16EEEEE");
+    get(H.kind, "_ZN17cGcRegionHotspots20GetHotpotSubstanceIDE16eLinkNetworkType12eHotspotTypem");
+    get(view, "_ZN13cGcBinoculars19UpdateMineralViewUIEP12cGcNGuiLayer");
+    gHotProblem = lost;
+    if (!lost.empty() || getenv("NMS_LIVE_MOCK")) return;
+    // 分析面甲显示经纬度的那段代码：场景 -> 星系 -> 离玩家最近的行星和它的位置
+    const uint32_t want[] = {0x91400000 | 0x258 << 10 | 8, 0xF9400000 | kSystem / 8 << 10 | 8 << 5 | 8, 0x91400000 | 0x518 << 10 | 8 << 5 | 9,
+                             0xB9400000 | kNearest / 4 << 10 | 9 << 5 | 9, 0xB9400000 | kPlanets / 4 << 10 | 8 << 5 | 8, 0x52800000 | (kPlanetSize & 0xFFFF) << 5 | 10,
+                             0x72A00000 | (kPlanetSize >> 16) << 5 | 10, 0x91400000 | 0xD0 << 10 | 8 << 5 | 9, 0x3DC00000 | kPlanetPos / 16 << 10 | 9 << 5};
+    for (uint32_t v : want)
+        if (!contains(view, 0x300 / 4, v)) gHotProblem = "行星数据的位置对不上";
+    // 网格间距，以及热点的产地、种类、等级、产量在结构里的位置
+    void *near = reinterpret_cast<void *>(H.near), *make = dlsym(RTLD_DEFAULT, "_ZN17cGcRegionHotspots15GenerateHotspotEmfiiR14cTkPersonalRNGRNS_8sHotspotE");
+    if (!make || !contains(near, 0x49C / 4, 0xBD400000 | kSpacing / 4 << 10 | 8 << 5) || !contains(make, 0x358 / 4, 0xB9000000 | 0x20 / 4 << 10 | 19 << 5 | 9) ||
+        !contains(make, 0x358 / 4, 0xB9000000 | 0x24 / 4 << 10 | 19 << 5 | 8) || !contains(make, 0x358 / 4, 0xBD000000 | 0x30 / 4 << 10 | 19 << 5 | 5) ||
+        !contains(make, 0x358 / 4, 0xBD000000 | 0x10 / 4 << 10 | 19 << 5 | 8))
+        gHotProblem = "热点数据结构已变化";
+}
+
+static std::string findHotspots(const Args &a) {
+    if (!gHotProblem.empty()) return fail("与当前游戏版本不兼容，找热点已停用：" + gHotProblem);
+    if (!playing()) return fail("还没有进入存档，或者正在加载");
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return fail("还没有进入存档");
+    int planet = *reinterpret_cast<int *>(sys + 0x518000 + kNearest), planets = *reinterpret_cast<int *>(sys + kPlanets);
+    if (planet < 0 || planet >= planets || planets > 16) return fail("附近没有行星，降落或靠近后再查");
+    const uint64_t code = (H.system(sys) & 0xFFFFFFFFFFFFFull) | static_cast<uint64_t>(planet + 1) << 52;
+    void *eyes = H.cameras(G.app);
+    Matrix m = H.camera(eyes);
+    V4 pos = m.pos + (m.offset - *reinterpret_cast<V4 *>(sys + static_cast<int64_t>(planet) * kPlanetSize + 0xD0000 + kPlanetPos)), look = -m.at;
+    pos[3] = 1;
+    float height = sqrtf(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]);
+    if (!(height > 1000 && height < 1e7f)) return fail("行星位置不正常，已停止读取");
+
+    alignas(16) HotspotList list;
+    list.cap = 16;
+    list.size = 0;
+    list.ptr = list.own;
+    H.near(code, &pos, &list);
+    if (!list.size || list.size > list.cap) return fail("这颗行星没有热点");
+    const float r = list.ptr[0].planet, gap = *reinterpret_cast<float *>(H.table() + kSpacing);
+    if (!(r > 1000 && r < 1e7f && gap > 100 && gap < 1e5f)) return fail("热点数据不正常，已停止读取");
+
+    // 左右以屏幕为准：正前方偏“右”一点的位置，应该落在正前方的右边
+    V4 ahead[2] = {m.pos + look * 100, m.offset}, aside[2] = {ahead[0] + m.right * 20, m.offset}, right = m.right;
+    if (H.screen(eyes, aside)[0] < H.screen(eyes, ahead)[0]) right = -right;
+
+    char b[320];
+    snprintf(b, sizeof b, "{\"ok\":true,\"planet\":\"%014llX\",\"radius\":%.0f,\"pos\":[%.1f,%.1f,%.1f],\"look\":[%.4f,%.4f,%.4f],\"right\":[%.4f,%.4f,%.4f],\"kinds\":{", static_cast<unsigned long long>(code), r,
+             pos[0], pos[1], pos[2], look[0], look[1], look[2], right[0], right[1], right[2]);
+    std::string out = b;
+    for (int t = 2; t <= 32; t *= 2) {
+        RawId id = H.kind(1, t, code);
+        out += (t > 2 ? ",\"" : "\"") + std::to_string(t) + "\":" + quote(id.s, 16);
+    }
+    out += "}";
+    auto want = a.find("range");
+    double range = want == a.end() ? 0 : atof(want->second.c_str());
+    if (!(range > 0)) return out + "}";
+    range = std::min<double>(range, kMostRange);
+
+    // 只走玩家周围够得着的格子：先按纬度取几圈，再按每一圈与玩家的夹角取一段经度
+    V4 axis = H.axis(code), me = H.polar(&axis, &pos);
+    const double pi = M_PI, th = me[1], ph = me[2] < 0 ? me[2] + 2 * pi : me[2], reach = (range + 1.5 * gap) / r;
+    const int rows = static_cast<int>(r * pi / gap + .5);
+    out += ",\"list\":[";
+    bool first = true;
+    for (int i = std::max(0, static_cast<int>((th - reach) * rows / pi)); i <= std::min(rows, static_cast<int>((th + reach) * rows / pi) + 1); i++) {
+        double t = i * pi / rows, s = sin(t) * sin(th), c = s > 1e-6 ? (cos(reach) - cos(t) * cos(th)) / s : -1;
+        int count = static_cast<int>(r * sin(t) * 2 * pi / gap), low = count ? 1 : 0, high = std::max(1, count);
+        int half = c <= -1 ? count + 1 : static_cast<int>((c >= 1 ? 0 : acos(c)) * count / (2 * pi)) + 2, from = static_cast<int>(ph * count / (2 * pi)) - half, steps = 2 * half + 1;
+        if (steps >= high - low + 1) from = low, steps = high - low + 1;
+        for (int k = 0; k < steps; k++) {
+            int j = from + k;
+            if (j < low) j += count;
+            if (j > high) j -= count;
+            list.size = 0;
+            H.cell(code, r, i, j, &list);
+            for (uint32_t n = 0; n < list.size && n < list.cap; n++) {
+                const Hotspot &h = list.ptr[n];
+                double cosine = (h.dir[0] * pos[0] + h.dir[1] * pos[1] + h.dir[2] * pos[2]) / height;
+                if (acos(std::max(-1., std::min(1., cosine))) * r > range) continue;
+                snprintf(b, sizeof b, "%s[%d,%d,%.0f,%.0f,%.0f,%.0f]", first ? "" : ",", h.type, h.grade, h.size, h.dir[0] * r, h.dir[1] * r, h.dir[2] * r);
+                out += b;
+                first = false;
+            }
+        }
+    }
+    return out + "]}";
+}
+
 // ---------------------------------------------------------------- 中文输入
 // 游戏的命名框先请 Steam 弹手柄键盘（大屏幕模式里那个），Steam 不弹才改用游戏自己的键盘输入；
 // 后者不接系统输入法，还每帧把英文以外的字符删掉。这里替 Steam 接下“弹键盘”和“取结果”：
@@ -1468,14 +1601,14 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls";
-    if (!(method == "GET" && (state || fit || rolls)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock))) return reply(fd, 404, "text/plain", "没有这个地址");
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots";
+    if (!(method == "GET" && (state || fit || rolls || hot)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -1516,6 +1649,8 @@ static void onFrame() {
         resolve();
         say("已接入游戏，主线程=%d，玩家偏移=0x%x，背包偏移=0x%x，%s", pthread_main_np(), gPlayerOffset, gInventoryOffset,
             gProblem.empty() ? "自检通过" : ("自检未通过：" + gProblem).c_str());
+        checkHotspots();
+        if (!gHotProblem.empty()) say("找热点停用：%s", gHotProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
