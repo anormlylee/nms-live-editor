@@ -59,7 +59,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e}
 let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,roll=null,last='',busy=false,fits={}
 const level=i=>i?.[3]!=='科技模块'?'':i[2].startsWith('显著')?'，B 级':i[2].startsWith('强大')?'，A 级':i[2].startsWith('至强')?'，S 级':i[2].startsWith('被封禁')?'，违禁':i[2].endsWith('升级')?'，C 级':''
-const name=id=>(byId.get(id.split('#')[0])||[])[1]||id
+const name=id=>{const k=id.split('#')[0];return(byId.get(k)||byId.get(k.replace(/^T_/,''))||[])[1]||id}
 const title=i=>i.pack===undefined?name(i.id):i.pack?name(i.pack)+'（已拆下）':'未识别的拆下科技'   // 从装备上拆下来、打包成物品的科技
 const same=(a,b)=>a&&b&&a.choice===b.choice&&a.sub===b.sub&&a.x===b.x&&a.y===b.y
 const tag=s=>`${s.choice}/${s.sub}/${state.groups.find(g=>g.stores.includes(store(s)))?.name}`
