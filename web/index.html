@@ -7,7 +7,7 @@
 <style>
 :root{--bg:#10151a;--pane:#182027;--line:#2b3741;--text:#e6edf1;--dim:#8fa1ad;--hot:#f2b04a;--sub:#4fb7a5;--prod:#d9924a;--tech:#6b9be8;--bad:#e8685c;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"PingFang SC",sans-serif;height:100vh;display:grid;grid-template:auto 1fr/210px 1fr 320px}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,"PingFang SC",sans-serif;height:100vh;display:grid;grid-template:auto 1fr/230px 1fr 320px}
 header{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line)}
 h1{font-size:16px;margin:0}h2{font-size:13px;color:var(--dim);font-weight:500;margin:22px 0 8px}h2:first-child{margin-top:0}
 #link{display:flex;align-items:center;gap:7px;color:var(--dim)}
@@ -18,9 +18,13 @@ nav{border-right:1px solid var(--line);padding:12px 8px;overflow:auto}
 button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:6px;padding:7px 12px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--dim)}button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--hot);outline-offset:1px}
-nav button{display:block;width:100%;text-align:left;border-color:transparent;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-nav button[aria-current=true]{background:var(--pane);border-color:var(--line);color:var(--hot)}
-nav small{color:var(--dim)}
+nav ul{list-style:none;margin:0;padding:0}
+nav button{display:flex;align-items:center;gap:6px;width:100%;text-align:left;border-color:transparent;margin-bottom:2px;padding-block:6px}
+nav span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}nav small{color:var(--dim);flex:none;margin-left:auto}
+nav button:before{content:"";flex:none;width:10px}
+nav .dir:before{content:"▸";color:var(--dim);line-height:1;transition:transform .12s}nav .dir[aria-expanded=true]:before{transform:rotate(90deg)}
+nav>ul>li>button{font-weight:600}nav>ul>li+li{margin-top:8px}
+nav .leaf[aria-current]{background:var(--pane);border-color:var(--line);color:var(--hot)}nav .holds{color:var(--hot)}
 main{overflow:auto;padding:18px}
 .grid{display:grid;gap:6px}
 .slot{min-width:0;height:72px;padding:6px 7px;background:var(--pane);border-radius:6px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;border-left:3px solid var(--line);overflow:hidden}
@@ -43,12 +47,12 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 #msg{min-height:1.5em}#msg.bad{color:var(--bad)}#msg.good{color:var(--sub)}
 .money{display:grid;grid-template-columns:max-content max-content minmax(6em,12em) max-content max-content;gap:10px 12px;align-items:center}.money input{margin:0}.money b{font-weight:500}.money span{color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
 .empty{color:var(--dim);max-width:32em}
-@media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{display:flex;border:0;border-bottom:1px solid var(--line)}nav button{width:auto}aside{border:0;border-top:1px solid var(--line)}}
+@media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
 </style>
 </head>
 <body>
 <header><h1>无人深空 实时背包</h1><div id="link" role="status">正在连接游戏</div><div id="note" role="status"></div></header>
-<nav id="nav" aria-label="栏位"></nav>
+<nav id="nav" aria-label="功能菜单"></nav>
 <main id="main"></main>
 <aside id="side"></aside>
 <script>
@@ -64,13 +68,33 @@ const store=s=>state?.groups.flatMap(g=>g.stores).find(t=>t.choice===s.choice&&t
 const locked=s=>!!at(s)?.locked
 const at=s=>store(s)?.items.find(i=>i.x===s.x&&i.y===s.y)
 
+// 左侧菜单树。有 kids 的是目录，点了展开或收起；有 key 的是页面。以后加新功能，在这里加一项即可
+function tree(){
+  const of=k=>state.groups.filter(g=>g.key.startsWith(k)),leaf=g=>({key:g.key,name:g.name,now:g.current,stores:g.stores})
+  const own=of('freighter')[0]?.stores||[],body=own.filter(s=>s.choice<12),boxes=own.filter(s=>s.choice>=12)
+  const dir=(id,name,kids)=>kids.length?[{id,name,kids}]:[]
+  return[{id:'inventory',name:'物品&技术栏',kids:[...of('suit').map(leaf),...dir('ships','飞船',of('ship').map(leaf)),...dir('tools','多用途工具',of('tool').map(leaf)),
+      ...dir('vehicles','载具',of('vehicle').map(g=>({...leaf(g),now:false}))),
+      ...dir('freighters','货船',[...body.length?[{key:'freighter',name:'本体',stores:body}]:[],...boxes.length?[{key:'boxes',name:'贮藏箱',stores:boxes}]:[]])]},
+    ...state.money?[{key:'money',name:'货币'}]:[]]
+}
+const pages=(t=tree())=>t.flatMap(n=>n.kids?pages(n.kids):[n])
+let shut=new Set;try{shut=new Set(JSON.parse(localStorage.shut||'[]'))}catch{}   // 收起的目录，刷新后仍记得
+let navWas=''
 function drawNav(){
-  $('nav').replaceChildren(...state.groups.map(g=>{
-    const b=el('button',{textContent:g.name,onclick(){group=g.key;sel=null;draw();drawSide()}})
-    b.setAttribute('aria-current',g.key===group)
-    if(/^(ship|tool)/.test(g.key)&&g.current)b.append(el('small',{textContent:' 当前'}))
-    return b}))
-  if(state.money){const b=el('button',{textContent:'货币',onclick(){group='money';sel=null;draw();drawSide()}});b.setAttribute('aria-current',group==='money');$('nav').append(b)}
+  const t=tree(),sig=JSON.stringify([t.map(function f(n){return[n.key||n.id,n.name,n.now,n.kids?.map(f)]}),group,[...shut]])
+  if(sig===navWas&&$('nav').firstChild)return   // 没变就不重画，免得打断键盘操作
+  navWas=sig;const focus=document.activeElement?.dataset?.nav
+  const has=n=>n.key===group||!!n.kids?.some(has)
+  const row=(n,d)=>{const id=n.key||n.id,open=!shut.has(id)
+    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide()}}},el('span',{textContent:n.name}))
+    b.dataset.nav=id;b.style.paddingLeft=8+d*14+'px'
+    if(n.now&&/^(ship|tool)/.test(id))b.append(el('small',{textContent:'当前'}))
+    if(!n.kids){b.className='leaf';if(id===group)b.setAttribute('aria-current','page');return el('li',{},b)}
+    b.className='dir'+(!open&&has(n)?' holds':'');b.setAttribute('aria-expanded',open)
+    return el('li',{},b,...open?[el('ul',{},...n.kids.map(k=>row(k,d+1)))]:[])}
+  $('nav').replaceChildren(el('ul',{},...t.map(n=>row(n,0))))
+  if(focus)[...$('nav').querySelectorAll('button')].find(b=>b.dataset.nav===focus)?.focus()
 }
 const MONEY=['货币','纳米星团','水银'],MOST=4294967295
 function drawMoney(){
@@ -91,7 +115,8 @@ async function setMoney(kind,value,box){
 }
 function drawMain(){
   if(group==='money'&&state.money)return drawMoney()
-  const g=state.groups.find(g=>g.key===group)||state.groups[0];group=g.key
+  const all=pages(),find=k=>all.find(p=>p.key===k&&p.stores),g=find(group)||group==='boxes'&&find('freighter')||all[0]   // 贮藏箱离得太远会消失，退回货船本体
+  group=g.key
   $('main').replaceChildren(...g.stores.filter(s=>s.slots.includes(1)).flatMap(s=>{
     const grid=el('div',{className:'grid'});grid.style.gridTemplateColumns=`repeat(${s.w},minmax(0,92px))`
     const open=s.slots.reduce((a,b)=>a+b,0),left=s.limit-open,hot=s.special.filter(v=>v[2]===4&&v[0]<s.w&&s.slots[v[1]*s.w+v[0]]).length
@@ -113,7 +138,7 @@ function drawMain(){
       grid.append(b)}
     return[el('h2',{textContent:`${s.name}　已用 ${s.items.length} / 已开 ${open} 格${s.limit?`，上限 ${s.limit} 格`:''}${s.tech?`，增压 ${hot} 格`:''}`}),...(bar.children.length?[bar]:[]),grid]}))
 }
-function draw(){drawNav();drawMain()}
+function draw(){drawMain();drawNav()}
 function drawSide(){
   const side=$('side')
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
@@ -189,7 +214,7 @@ async function poll(force){
   let r,t;try{t=await(await fetch('/api/state')).text();r=JSON.parse(t)}catch{r={ok:false,error:'连不上游戏。请从 Steam 启动游戏，启动后这里会自动恢复。'};t=r.error}
   $('link').className=r.ok?'on':'';$('link').textContent=r.ok?'已连接游戏':'未连接'
   if(t===last)return;last=t
-  if(!r.ok){state=null;sel=null;fits={};$('nav').replaceChildren();$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
+  if(!r.ok){state=null;sel=null;fits={};$('nav').replaceChildren();navWas='';$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
   const mark=()=>sel&&at(sel)?.id+(broken(sel)?'!':'')+(locked(sel)?'锁':''),was=state&&mark();state=r;if(sel&&!store(sel))sel=null;draw()
   const now=mark();if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }

@@ -28,12 +28,14 @@ To turn it off, clear the launch option. Game files are never modified. The pane
 
 ## Which inventories are shown
 
+The sidebar is a collapsible tree: "Items & Technology" contains the Exosuit, starships, multi-tools, exocraft and freighter; starships and multi-tools list each one you own, and the freighter splits into the ship itself and its storage containers. Currencies are a separate entry.
+
 The panel follows the game's own inventory screen, using the game's own checks:
 
 - Exosuit, every starship and every multi-tool are always shown; the ones in use are marked as current.
 - Exocraft: only the selected one, and only while it is summoned.
 - Freighter: once you own one.
-- Storage containers: listed under the freighter, only those built aboard. When you are too far from the freighter the game hides them, and so does the panel.
+- Storage containers: on their own page under the freighter, only those built aboard. When you are too far from the freighter the game hides them, and so does the panel.
 
 ## Features
 
