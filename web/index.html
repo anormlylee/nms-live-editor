@@ -60,6 +60,7 @@ const $=id=>document.getElementById(id),el=(t,p={},...c)=>{const e=Object.assign
 let items=[],byId=new Map,state=null,group='suit',sel=null,pick=null,roll=null,last='',busy=false,fits={}
 const level=i=>i?.[3]!=='科技模块'?'':i[2].startsWith('显著')?'，B 级':i[2].startsWith('强大')?'，A 级':i[2].startsWith('至强')?'，S 级':i[2].startsWith('被封禁')?'，违禁':i[2].endsWith('升级')?'，C 级':''
 const name=id=>(byId.get(id.split('#')[0])||[])[1]||id
+const title=i=>i.pack===undefined?name(i.id):i.pack?name(i.pack)+'（已拆下）':'未识别的拆下科技'   // 从装备上拆下来、打包成物品的科技
 const same=(a,b)=>a&&b&&a.choice===b.choice&&a.sub===b.sub&&a.x===b.x&&a.y===b.y
 const tag=s=>`${s.choice}/${s.sub}/${state.groups.find(g=>g.stores.includes(store(s)))?.name}`
 const boosted=s=>!!store(s)?.special.some(v=>v[0]===s.x&&v[1]===s.y&&v[2]===4)
@@ -132,8 +133,8 @@ function drawMain(){
       const i=it.get(x+','+y),me={choice:s.choice,sub:s.sub,x,y},k=boosted(me),bad=broken(me)
       const b=el('button',{className:'slot'+(i?' t'+i.type:'')+(k?' bonus':'')+(bad?' broken':'')+(i?.locked?' kept':'')+(s.slots[y*s.w+x]?'':' locked'),
         onclick(){sel=me;pick=null;draw();drawSide()}})
-      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',(i?name(i.id):'空格子')+(k?'，增压':'')+(bad?'，已损坏':'')+(i?.locked?'，数量已锁定':''))
-      if(i)b.append(el('b',{textContent:name(i.id)}),el('span',{textContent:bad?'损坏':i.type===1?i.charge?Math.round(i.amount/i.max*100)+'%':'':i.amount+(i.locked?' 已锁定':'')}))
+      b.setAttribute('aria-pressed',same(sel,me));b.setAttribute('aria-label',(i?title(i):'空格子')+(k?'，增压':'')+(bad?'，已损坏':'')+(i?.locked?'，数量已锁定':''))
+      if(i)b.append(el('b',{textContent:title(i)}),el('span',{textContent:bad?'损坏':i.type===1?i.charge?Math.round(i.amount/i.max*100)+'%':'':i.amount+(i.locked?' 已锁定':'')}))
       else if(bad)b.append(el('b',{textContent:'损坏的格子'}),el('span',{textContent:'待修复'}))
       grid.append(b)}
     return[el('h2',{textContent:`${s.name}　已用 ${s.items.length} / 已开 ${open} 格${s.limit?`，上限 ${s.limit} 格`:''}${s.tech?`，增压 ${hot} 格`:''}`}),...(bar.children.length?[bar]:[]),grid]}))
@@ -144,7 +145,7 @@ function drawSide(){
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
   msg.setAttribute('role','status')
-  const out=[el('h3',{textContent:cur?name(cur.id):'空格子'}),el('p',{textContent:cur?cur.id:`${s.name}，第 ${sel.y+1} 行第 ${sel.x+1} 列`})]
+  const out=[el('h3',{textContent:cur?title(cur):'空格子'}),el('p',{textContent:cur?cur.pack||cur.id:`${s.name}，第 ${sel.y+1} 行第 ${sel.x+1} 列`})]
   if(broken(sel))out.push(el('button',{className:'go',textContent:cur?'修复':'修复这一格',onclick(){send('repair',{})}}))
   if(cur?.type===1&&!cur.charge)out.push(el('p',{textContent:'这个科技不需要充能。'}))
   const free=cur&&cur.type!==1&&!s.tech&&state.locks

@@ -86,10 +86,12 @@ struct cGcRealityManager {
     X const void *LookupProductByID(TkID<128> const &) const;
     X const void *LookupSubstanceByID(TkID<128> const &) const;
     X const void *LookupTechnologyByID(TkID<128> const &, bool) const;
+    X TkID<128> GetTechIDFromHash(TkID<128> const &) const;
     X const void *LookupProceduralTechDataByID(TkID<128> const &) const;
     X int LookupDeployTechCategoryFromProduct(TkID<128> const &);
     X const void *LookupDeployTechnologyFromProduct(TkID<128> const &, cTkSeed, bool);
 };
+TkID<128> cGcRealityManager::GetTechIDFromHash(TkID<128> const &i) const { TkID<128> r{}; strcpy(r.s, i.s[2] == 1 ? "LASER" : i.s[2] == 2 ? "UP_LASER1" : ""); return r; }
 static bool in(const char *s, std::vector<const char *> v) { for (auto *i : v) if (!strcmp(i, s)) return true; return false; }
 const void *cGcRealityManager::LookupProductByID(TkID<128> const &i) const { return in(i.s, {"CASING", "ANTIMATTER", "REJECT", "U_LASER1", "U_ODD1", "WEAP_INV_TOKEN", "SUBFUEL"}) ? this : nullptr; }
 const void *cGcRealityManager::LookupSubstanceByID(TkID<128> const &i) const { return in(i.s, {"FUEL1", "LAND1", "OXYGEN"}) ? this : nullptr; }
@@ -264,6 +266,7 @@ int main(int argc, char **argv) {
     put(0, -1, "FUEL1", 0, 0, 250, 9999, 0); put(0, -1, "CASING", 1, 0, 3, 10, 2); put(1, -1, "PROTECT", 0, 0, 40, 100, 1); put(1, -1, "SCAN1", 1, 0, -1, 0, 1);
     put(4, 0, "LAND1", 0, 0, 77, 9999, 0); put(5, 0, "LAUNCHER", 0, 0, 10, 200, 1); put(4, 1, "OXYGEN", 2, 1, 5, 9999, 0); put(7, -1, "ANTIMATTER", 0, 0, 2, 10, 2);
     put(3, -1, "LASER", 0, 0, 90, 200, 1); put(10, 2, "FUEL1", 0, 0, 8, 9999, 0); put(15, -1, "LAND1", 1, 0, 33, 9999, 0);
+    put(15, -1, "\x80\x84\x01\xF2\x3B\xD8#00000", 5, 0, 1, 1, 2); put(15, -1, "\x80\x80\x02\xF2\x22\xD8#00042", 6, 0, 1, 1, 2); put(15, -1, "\x80\x80\x03\xF2\x3B\xD8#00000", 7, 0, 1, 1, 2);   // 打包的科技：普通、升级模块、认不出
     for (auto &t : kTech) t.category = t.choice, t.chargeable = t.charge > 0 && strcmp(t.id, "JET1");
     put(1, -1, "JET1", 2, 0, 1, 100, 1);   // 有数量和上限，但不需要充能
     auto hurt = [](int c, int s, const char *id, int x) { put(c, s, id, x, 0, 5, 200, 1); find(pick(c, s), x, 0)->damage = 1; };

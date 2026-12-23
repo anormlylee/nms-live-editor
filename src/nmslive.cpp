@@ -71,6 +71,7 @@ struct Element {
     uint8_t autoAdded, installed, pad[6];
 };
 static_assert(sizeof(Handle) == 16 && sizeof(Element) == 48, "布局不符");
+struct RawId { char s[16]; };
 struct Special { int32_t x, y, type; };
 struct Vec { uint32_t cap, size; void *ptr; };
 
@@ -119,6 +120,7 @@ static struct {
     int (*slotMax)(void *, const Element *);
     Element (*createTech)(const void *, int);
     bool (*canStoreTech)(int, const void *, int);
+    RawId (*packedTech)(const void *, const char *);   // 由打包科技的压缩编号还原出科技编号，认不出时全为 0
     const void *(*moduleData)(void *, const char *);  // 升级模块的属性范围
     float (*curve)(float, int);
     const char *playerGlobals;
@@ -199,6 +201,7 @@ static void resolve() {
     get(G.removeElement, "_ZN18cGcPlayerInventory19RemoveFromInventoryERK18cGcInventoryHandleRK19cGcInventoryElement");
     get(G.slotMax, "_ZNK17cGcInventoryStore17GetSlotMaxStorageERK19cGcInventoryElement");
     get(G.createTech, "_ZN17cGcInventoryStore17CreateTechElementERK13cGcTechnologyi");
+    get(G.packedTech, "_ZNK17cGcRealityManager17GetTechIDFromHashERK4TkIDILm128EE");
     get(G.moduleData, "_ZNK17cGcRealityManager28LookupProceduralTechDataByIDERK4TkIDILm128EE");
     get(G.curve, "_ZN16cTkCurveFunction9CalculateEf6eCurve");
     get(G.playerGlobals, "gGcPlayerGlobals");
@@ -357,6 +360,25 @@ static std::string quote(const char *s, size_t n) {
 static std::string quote(const std::string &s) { return quote(s.data(), s.size()); }
 static std::string fail(const std::string &m) { return "{\"ok\":false,\"error\":" + quote(m) + "}"; }
 
+// 从装备上拆下来的科技会打包成物品，编号是压缩过的：首字节大于 0x7F，前 6 个字节是二进制，后面是“#五位数”。
+// 二进制没法当文字传给网页，所以写成 ^ 加十六进制；其他编号原样
+static bool isPack(const char *id) { return id[0] & 0x80; }
+static std::string textId(const char *id) {
+    std::string s(id, strnlen(id, 16)), r = "^";
+    if (!isPack(id)) return s;
+    char b[4];
+    for (size_t i = 0; i < 6 && i < s.size(); i++) { snprintf(b, sizeof b, "%02x", s[i] & 0xFF); r += b; }
+    return s.size() > 6 ? r + s.substr(6) : r;
+}
+// 打包的是哪个科技；属性随机的升级模块带上原来的五位数
+static std::string packTech(const char *id) {
+    void *rm = G.reality(G.app);
+    RawId t = G.packedTech(rm, id);
+    std::string s(t.s, strnlen(t.s, 16));
+    if (!s.empty() && G.moduleData(rm, t.s)) s += textId(id).substr(13);
+    return s;
+}
+
 static char *inventory() {
     if (!*reinterpret_cast<void **>(static_cast<char *>(G.app) + 0x38)) return nullptr;
     return G.gameState(G.app) + gPlayerOffset + gInventoryOffset;
@@ -458,7 +480,7 @@ static Lock *lockAt(int choice, int sub, int x, int y) {
 static bool unlock(int choice, int sub, int x, int y, const char *why) {
     Lock *l = lockAt(choice, sub, x, y);
     if (!l) return false;
-    say("解除锁定 栏位%d/%d (%d,%d) %.16s：%s，共补满 %d 次", choice, sub, x, y, l->e.id, why, l->times);
+    say("解除锁定 栏位%d/%d (%d,%d) %s：%s，共补满 %d 次", choice, sub, x, y, textId(l->e.id).c_str(), why, l->times);
     gLocks.erase(gLocks.begin() + (l - gLocks.data()));
     return true;
 }
@@ -535,7 +557,7 @@ static std::string dumpStore(Store s, int choice, int sub, const std::string &na
                  e[i].x, e[i].y, e[i].amount, e[i].max, e[i].type, e[i].damage == e[i].damage ? e[i].damage : 0.f,
                  e[i].installed ? "true" : "false", e[i].type == 1 && e[i].max > 0 && chargeable(e[i]) ? "true" : "false",
                  lockAt(choice, sub, e[i].x, e[i].y) ? "true" : "false");
-        r += (i ? ",{\"id\":" : "{\"id\":") + quote(e[i].id, 16) + b;
+        r += (i ? ",{\"id\":" : "{\"id\":") + quote(textId(e[i].id)) + (isPack(e[i].id) ? ",\"pack\":" + quote(packTech(e[i].id)) : "") + b;
     }
     return r + "]}";
 }
@@ -869,7 +891,7 @@ static std::string edit(const Args &a, bool removing) {
     if (cur) old = *cur;
     // 面板提交时带上它看到的旧编号；中途在游戏里挪动过物品就拒绝，避免改错
     auto seen = a.find("seen");
-    std::string curId = cur ? std::string(old.id, strnlen(old.id, 16)) : "";
+    std::string curId = cur ? textId(old.id) : "";
     if (seen != a.end() && seen->second != curId) return fail("格子里的物品已经变了，请看最新画面再改");
 
     if (removing) {
@@ -943,7 +965,7 @@ static std::string edit(const Args &a, bool removing) {
         if (cur && !now) G.setElement(inv, &h, &old);   // 放不进去就把原物品放回
         return fail(cur && s.find(x, y) ? "游戏拒绝放入，已恢复原物品" : "游戏拒绝放入这个格子");
     }
-    say("修改 栏位%d/%d (%d,%d) %s x%d -> %.16s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, now->id, now->amount);
+    say("修改 栏位%d/%d (%d,%d) %s x%d -> %s x%d", choice, sub, x, y, cur ? curId.c_str() : "空", old.amount, textId(now->id).c_str(), now->amount);
     std::string r = "{\"ok\":true,\"amount\":" + std::to_string(now->amount);
     return r + "}";
 }
@@ -1030,7 +1052,7 @@ static std::string setLock(const Args &a) {
     if (!cur) return fail("空格子不能锁定");
     if (cur->type == 1) return fail("科技不能锁定数量");
     auto seen = a.find("seen");
-    if (seen != a.end() && seen->second != std::string(cur->id, strnlen(cur->id, 16))) return fail("格子里的物品已经变了，请看最新画面再改");
+    if (seen != a.end() && seen->second != textId(cur->id)) return fail("格子里的物品已经变了，请看最新画面再改");
     if (!lockAt(choice, sub, x, y)) {
         int old = cur->amount;
         Lock l{choice, sub, *cur, true, 0};   // true：第一次一定会按上限补满
@@ -1038,7 +1060,7 @@ static std::string setLock(const Args &a) {
         if (!why.empty()) return fail(why);
         l.times = 0;
         gLocks.push_back(l);
-        say("锁定 栏位%d/%d (%d,%d) %.16s x%d -> x%d", choice, sub, x, y, l.e.id, old, l.e.amount);
+        say("锁定 栏位%d/%d (%d,%d) %s x%d -> x%d", choice, sub, x, y, textId(l.e.id).c_str(), old, l.e.amount);
     }
     return "{\"ok\":true,\"amount\":" + std::to_string(lockAt(choice, sub, x, y)->e.amount) + "}";
 }

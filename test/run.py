@@ -25,7 +25,7 @@ log = lambda: open(T + "/log").read()
 def http(path, method="GET", headers=None):
     q = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method=method, headers=headers or {})
     try:
-        with urllib.request.urlopen(q, timeout=8) as r: return r.status, r.read().decode()
+        with urllib.request.urlopen(q, timeout=8) as r: return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e: return e.code, e.read().decode()
 
 def post(op, choice, sub, x, y, **k):
@@ -175,6 +175,12 @@ try:
     ok("整栏修复：清走占位零件，保留增压", tune("repair", 4, 1, all=1)["count"] == 2 and store(4, 1)["special"] == [[6, 0, 4]] and item(4, 1, 6, 0) is None and item(4, 1, 2, 1))
     ok("清走其他飞船的占位零件", tune("repair", 4, 0, all=1)["count"] == 1 and store(4, 0)["special"] == [] and item(4, 0, 8, 0) is None)
     ok("没有损坏时说明", "没有损坏" in tune("repair", 5, 0, x=6, y=0)["error"] and "没有需要修复" in tune("repair", 5, 0, all=1)["error"] and not tune("repair", 5, 0, x=99, y=0)["ok"])
+    # 从装备上拆下来、打包成物品的科技：编号里有二进制
+    pk = [item(15, -1, x, 0) for x in (5, 6, 7)]
+    ok("打包的科技给出可读编号和原来的科技", [(i["id"], i["pack"]) for i in pk] == [("^808401f23bd8#00000", "LASER"), ("^808002f222d8#00042", "UP_LASER1#00042"), ("^808003f23bd8#00000", "")] and "pack" not in item(15, -1, 1, 0), pk)
+    ok("状态是合法文字，没有乱码", "\ufffd" not in http("/api/state")[1])
+    ok("编号对不上时不动打包的科技", "已经变了" in post("remove", 15, -1, 5, 0, seen=pk[1]["id"])["error"] and "已经变了" in post("lock", 15, -1, 5, 0, on=1, seen=pk[1]["id"])["error"])
+    ok("打包的科技可以锁定、移除", post("lock", 15, -1, 6, 0, on=1, seen=pk[1]["id"])["ok"] and post("lock", 15, -1, 6, 0, on=0)["ok"] and post("remove", 15, -1, 6, 0, seen=pk[1]["id"])["ok"] and item(15, -1, 6, 0) is None)
     # 锁定数量
     def game(*lines):   # 让模拟游戏在同一帧里执行这些动作，等它做完并补满
         open(T + "/cmd.tmp", "w").write("".join(" ".join(map(str, (l + (0, -1, 0, 0, 0, "-")[len(l) - 1:]))) + "\n" for l in lines)); os.rename(T + "/cmd.tmp", T + "/cmd")
