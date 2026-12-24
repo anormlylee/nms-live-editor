@@ -1137,6 +1137,7 @@ static std::string tune(const Args &a, const std::string &op) {
 // ---------------------------------------------------------------- 找热点
 // 行星上的热点（电磁、矿物、气体）只由行星编号和网格编号决定：每 900 单位一格，每格 1 到 3 个。
 // 这里按网格逐格请游戏自己生成，列出玩家周围一定范围内的全部热点；只读，不改动任何东西。
+// 也可以用传送门的 12 个符文指定别的星球：游戏自己就会按编号现算没去过的星球，用来给星图和任务查资料。
 typedef float V4 __attribute__((vector_size(16)));
 struct Hotspot { V4 dir; float planet, gap[3]; int32_t type, grade; float yield, extra, size, handle[3]; };   // 类型是位标记：1 电磁，2、4、8 矿物，16、32 气体
 static_assert(sizeof(Hotspot) == 0x40, "布局不符");
@@ -1155,9 +1156,46 @@ static struct {
     void (*cell)(uint64_t, float, int, int, HotspotList *);
     RawId (*kind)(int, int, uint64_t);                       // 某类热点在这颗行星上产什么
 } H;
+struct ClassPtr { void *ptr; uint32_t hash; bool own; ~ClassPtr() {} };   // 有析构函数才会像游戏那样由调用方给出存放返回值的位置
+static struct {
+    bool (*valid)(uint64_t, uint64_t *, bool, bool);         // 传送门用的地址检查，不对时给出改正后的地址
+    ClassPtr (*make)();                                      // 新建一份空的星系资料
+    void (*voxel)(void *), (*star)(void *);                  // 星区、恒星属性的初始化
+    void (*describe)(const uint64_t *, void *, void *);      // 由编号生成星系资料
+    void (*planet)(void *, void *, const void *, uint64_t, bool);   // 由星系资料生成某颗行星的概况
+} F;
 static std::string gHotProblem = "还没检查";   // 非空时只停用找热点，不影响别的功能
+static std::string gFarProblem = "还没检查";   // 非空时只停用按符文查别的星球
+static const int kGenerator = 0x522B30, kInputs = 0x2180, kInputSize = 0x58, kStarAttributes = 0xB0;   // 行星生成器、各行星的生成参数
+static const int kFarBiome = 0x80, kFarMinerals = 0x88;      // 行星概况：开头是名字，这里是生态和三种矿物
 static const int kSystem = 0x60A0, kPlanets = 0x2544, kNearest = 0x16D0, kPlanetSize = 0xD9170, kPlanetPos = 0xA300, kSpacing = 0x360;
 static const int kMostRange = 60000;
+
+static void checkFar() {
+    std::string lost;
+    auto get = [&](auto &out, const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到按编号生成星球的函数";
+        out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
+    };
+    void *both;
+    get(F.valid, "_ZN26cGcFrontendPagePortalRunes14CheckUAIsValidEmRmbb");
+    get(F.make, "_ZN18cGcSolarSystemData18ClassPointerCreateEv");
+    get(F.voxel, "_ZN28cGcGalaxyVoxelAttributesData11SetDefaultsEv");
+    get(F.star, "_ZN27cGcGalaxyStarAttributesData11SetDefaultsEv");
+    get(F.describe, "_ZN14cGcWonderUtils31GenerateSystemDataFromDiscoveryERKmR18cGcSolarSystemDataR28cGcGalaxyAttributesAtAddress");
+    get(F.planet, "_ZN18cGcPlanetGenerator17GenerateQueryInfoER21PlanetGenerationQueryRK28cGcPlanetGenerationInputDatamb");
+    get(both, "_ZN14cGcWonderUtils40GenerateSystemAndPlanetDataFromDiscoveryERKmR18cGcSolarSystemDataR28cGcGalaxyAttributesAtAddressRiR30cGcPlanetGenerationWonderQuery");
+    gFarProblem = lost;
+    if (!lost.empty() || getenv("NMS_LIVE_MOCK")) return;
+    // 生成器的位置、每颗行星生成参数的位置和大小；概况里生态和三种矿物的位置
+    const uint32_t from[] = {0x91400000 | (kGenerator >> 12) << 10 | 8 << 5 | 8, 0x91000000 | (kGenerator & 0xFFF) << 10 | 8 << 5, 0x52800000 | kInputSize << 5 | 9, 0x52800000 | kInputs << 5 | 10};
+    for (uint32_t v : from)
+        if (!contains(both, 0x7C / 4, v)) gFarProblem = "星系资料的位置对不上";
+    const uint32_t to[] = {0x29000000 | kFarBiome / 4 << 15 | 9 << 10 | 19 << 5 | 8, 0x3C800000 | kFarMinerals << 12 | 19 << 5, 0x3C800000 | (kFarMinerals + 16) << 12 | 19 << 5, 0x3C800000 | (kFarMinerals + 32) << 12 | 19 << 5};
+    for (uint32_t v : to)
+        if (!contains(reinterpret_cast<void *>(F.planet), 0x10FC / 4, v)) gFarProblem = "星球概况的位置对不上";
+}
 
 static void checkHotspots() {
     std::string lost;
@@ -1194,18 +1232,78 @@ static void checkHotspots() {
         gHotProblem = "热点数据结构已变化";
 }
 
+// 由编号取一颗没去过的星球：名字和五种产物。结果留着，换搜索条件时不用重算
+struct FarPlanet { uint64_t code; std::string name; RawId kinds[5]; };
+static std::string describePlanet(char *sys, const std::string &runes, FarPlanet &out) {
+    if (!gFarProblem.empty()) return "与当前游戏版本不兼容，按符文查星球已停用：" + gFarProblem;
+    uint64_t v = 0;
+    for (char c : runes) {
+        if (!isxdigit(static_cast<unsigned char>(c))) return "符文地址不正确";
+        v = v << 4 | (c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+    }
+    if (runes.size() != 12) return "符文要正好 12 个";
+    // 符文依次是星球 1 位、星系 3 位、星区 8 位；游戏编号在星系和星区之间多两位银河号。与传送门一样，0 号当作 1 号
+    int planet = std::max<int>(1, v >> 44);
+    const uint64_t system = std::max<uint64_t>(1, v >> 32 & 0xFFF) << 40 | (H.system(sys) & 0xFF00000000ull) | (v & 0xFFFFFFFF), code = system | static_cast<uint64_t>(planet) << 52;
+    static FarPlanet last;
+    if (last.code == code) { out = last; return ""; }
+    uint64_t fixed = 0;
+    if (!F.valid(system | 1ull << 52, &fixed, true, true)) return "这个地址上没有星系，请核对第 2 到第 12 个符文";
+    static void *data = F.make().ptr;
+    alignas(16) static char attributes[0x1000], about[0x1000];   // 实际用 0x770 和 0x170 字节；游戏自己也是反复使用同一份
+    if (!data) return "没有取到星系资料";
+    memset(attributes, 0, sizeof attributes);
+    F.voxel(attributes);
+    F.star(attributes + kStarAttributes);
+    F.describe(&code, data, attributes);
+    int planets = *reinterpret_cast<int *>(static_cast<char *>(data) + kPlanets);
+    if (planets < 1 || planets > 8) return "星系资料不正常，已停止读取";
+    if (planet > planets) return "这个星系只有 " + std::to_string(planets) + " 颗星球，第 1 个符文要在前 " + std::to_string(planets) + " 个里选（1 到 " + std::to_string(planets) + "）";
+    F.planet(sys + kGenerator, about, static_cast<char *>(data) + kInputs + (planet - 1) * kInputSize, code, false);
+    unsigned biome = *reinterpret_cast<unsigned *>(about + kFarBiome);
+    if (biome > 16) return "星球资料不正常，已停止读取";
+    out.code = code;
+    out.name.assign(about, strnlen(about, 127));
+    memcpy(out.kinds, about + kFarMinerals, 3 * sizeof(RawId));          // 2、4、8 三种矿物
+    memcpy(out.kinds + 3, H.table() + biome * 32, 2 * sizeof(RawId));   // 16、32 两种气体，按生态查表
+    last = out;
+    return "";
+}
+
+// 不带 range 只给行星、位置和朝向；带 range 再列出范围内的热点。带 planet（12 个符文）时查那颗星球，以 at（纬度,经度）为中心
 static std::string findHotspots(const Args &a) {
     if (!gHotProblem.empty()) return fail("与当前游戏版本不兼容，找热点已停用：" + gHotProblem);
     if (!playing()) return fail("还没有进入存档，或者正在加载");
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
     if (!sys) return fail("还没有进入存档");
-    int planet = *reinterpret_cast<int *>(sys + 0x518000 + kNearest), planets = *reinterpret_cast<int *>(sys + kPlanets);
-    if (planet < 0 || planet >= planets || planets > 16) return fail("附近没有行星，降落或靠近后再查");
-    const uint64_t code = (H.system(sys) & 0xFFFFFFFFFFFFFull) | static_cast<uint64_t>(planet + 1) << 52;
-    void *eyes = H.cameras(G.app);
-    Matrix m = H.camera(eyes);
-    V4 pos = m.pos + (m.offset - *reinterpret_cast<V4 *>(sys + static_cast<int64_t>(planet) * kPlanetSize + 0xD0000 + kPlanetPos)), look = -m.at;
-    pos[3] = 1;
+    auto runes = a.find("planet");
+    const bool away = runes != a.end();
+    uint64_t code;
+    V4 pos, look{}, right{};
+    FarPlanet there{};
+    if (away) {
+        std::string bad = describePlanet(sys, runes->second, there);
+        if (!bad.empty()) return fail(bad);
+        code = there.code;
+        auto at = a.find("at");
+        double lat = 0, lon = 0;
+        if (at != a.end() && (sscanf(at->second.c_str(), "%lf,%lf", &lat, &lon) != 2 || !(fabs(lat) <= 90) || !(fabs(lon) <= 360))) return fail("中心坐标不正确，纬度在 -90 到 90 之间，经度在 -180 到 180 之间");
+        lat *= M_PI / 180, lon *= M_PI / 180;
+        pos = V4{static_cast<float>(cos(lat) * sin(lon)), static_cast<float>(sin(lat)), static_cast<float>(cos(lat) * cos(lon)), 0} * 65536;
+        pos[3] = 1;
+    } else {
+        int planet = *reinterpret_cast<int *>(sys + 0x518000 + kNearest), planets = *reinterpret_cast<int *>(sys + kPlanets);
+        if (planet < 0 || planet >= planets || planets > 16) return fail("附近没有行星，降落或靠近后再查");
+        code = (H.system(sys) & 0xFFFFFFFFFFFFFull) | static_cast<uint64_t>(planet + 1) << 52;
+        void *eyes = H.cameras(G.app);
+        Matrix m = H.camera(eyes);
+        pos = m.pos + (m.offset - *reinterpret_cast<V4 *>(sys + static_cast<int64_t>(planet) * kPlanetSize + 0xD0000 + kPlanetPos));
+        look = -m.at;
+        pos[3] = 1;
+        // 左右以屏幕为准：正前方偏“右”一点的位置，应该落在正前方的右边
+        V4 ahead[2] = {m.pos + look * 100, m.offset}, aside[2] = {ahead[0] + m.right * 20, m.offset};
+        right = H.screen(eyes, aside)[0] < H.screen(eyes, ahead)[0] ? -m.right : m.right;
+    }
     float height = sqrtf(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]);
     if (!(height > 1000 && height < 1e7f)) return fail("行星位置不正常，已停止读取");
 
@@ -1217,20 +1315,18 @@ static std::string findHotspots(const Args &a) {
     if (!list.size || list.size > list.cap) return fail("这颗行星没有热点");
     const float r = list.ptr[0].planet, gap = *reinterpret_cast<float *>(H.table() + kSpacing);
     if (!(r > 1000 && r < 1e7f && gap > 100 && gap < 1e5f)) return fail("热点数据不正常，已停止读取");
-
-    // 左右以屏幕为准：正前方偏“右”一点的位置，应该落在正前方的右边
-    V4 ahead[2] = {m.pos + look * 100, m.offset}, aside[2] = {ahead[0] + m.right * 20, m.offset}, right = m.right;
-    if (H.screen(eyes, aside)[0] < H.screen(eyes, ahead)[0]) right = -right;
+    if (away) pos *= r / height, height = r;
 
     char b[320];
     snprintf(b, sizeof b, "{\"ok\":true,\"planet\":\"%014llX\",\"radius\":%.0f,\"pos\":[%.1f,%.1f,%.1f],\"look\":[%.4f,%.4f,%.4f],\"right\":[%.4f,%.4f,%.4f],\"kinds\":{", static_cast<unsigned long long>(code), r,
              pos[0], pos[1], pos[2], look[0], look[1], look[2], right[0], right[1], right[2]);
     std::string out = b;
-    for (int t = 2; t <= 32; t *= 2) {
-        RawId id = H.kind(1, t, code);
+    for (int t = 2, n = 0; t <= 32; t *= 2, n++) {
+        RawId id = away ? there.kinds[n] : H.kind(1, t, code);
         out += (t > 2 ? ",\"" : "\"") + std::to_string(t) + "\":" + quote(id.s, 16);
     }
     out += "}";
+    if (away) out += ",\"name\":" + quote(there.name);
     auto want = a.find("range");
     double range = want == a.end() ? 0 : atof(want->second.c_str());
     if (!(range > 0)) return out + "}";
@@ -1651,6 +1747,8 @@ static void onFrame() {
             gProblem.empty() ? "自检通过" : ("自检未通过：" + gProblem).c_str());
         checkHotspots();
         if (!gHotProblem.empty()) say("找热点停用：%s", gHotProblem.c_str());
+        checkFar();
+        if (!gFarProblem.empty()) say("按符文查星球停用：%s", gFarProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),

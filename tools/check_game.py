@@ -7,7 +7,8 @@ names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|kpacStatsTypeName
 text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
-names -= text | chat | hot
+far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPointerCreate|AttributesData11SetDefaults|WonderUtils|PlanetGenerator17GenerateQueryInfo", n)}   # 按符文查别的星球用的，对不上只停用这一项
+names -= text | chat | hot | far
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -16,7 +17,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot | far: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -45,6 +46,14 @@ with tempfile.TemporaryDirectory() as t:
                               ("_ZN17cGcRegionHotspots17GetNearbyHotspotsEmRK10cTkVector3RN5TkStd9tk_vectorINS_8sHotspotELin1ENS3_12stack_bufferIS5_Li16EEEEE", 0x49C, (0xBD436100,)),
                               ("_ZN17cGcRegionHotspots15GenerateHotspotEmfiiR14cTkPersonalRNGRNS_8sHotspotE", 0x358, (0xB9002269, 0xB9002668, 0xBD003265, 0xBD001268))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); hlost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
+        f.close()
+    # 按符文查别的星球：行星生成器和生成参数的位置，以及概况里生态、三种矿物的位置
+    flost = sorted(far - sym.keys())
+    if not flost:
+        f = open(thin, "rb")
+        for n, size, want in (("_ZN14cGcWonderUtils40GenerateSystemAndPlanetDataFromDiscoveryERKmR18cGcSolarSystemDataR28cGcGalaxyAttributesAtAddressRiR30cGcPlanetGenerationWonderQuery", 0x7C, (0x91548908, 0x912CC100, 0x52800B09, 0x5284300A)),
+                              ("_ZN18cGcPlanetGenerator17GenerateQueryInfoER21PlanetGenerationQueryRK28cGcPlanetGenerationInputDatamb", 0x10FC, (0x29102668, 0x3C888260, 0x3C898260, 0x3C8A8260))):
+            f.seek(sym[n]); w = array.array("I", f.read(size)); flost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
     if missing: sys.exit("不兼容，找不到：" + "、".join(sorted(missing)))
     f = open(thin, "rb")
@@ -95,4 +104,5 @@ print("兼容" if good else "不兼容，需要重新适配")
 print("中文输入（命名框）：" + ("兼容" if not tlost else "不兼容，会自动停用这一项：" + "、".join(tlost)))
 print("中文输入（聊天框）：" + ("兼容" if not tlost and not clost else "不兼容，会自动停用这一项：" + "、".join(clost or ["命名框那一项不兼容"])))
 print("找热点：" + ("兼容" if not hlost else "不兼容，会自动停用这一项：" + "、".join(hlost)))
+print("按符文查星球：" + ("兼容" if not hlost and not flost else "不兼容，会自动停用这一项：" + "、".join(flost or ["找热点那一项不兼容"])))
 sys.exit(not good)

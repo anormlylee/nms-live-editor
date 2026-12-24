@@ -265,6 +265,24 @@ try:
     ok("热点：行星编号、位置、种类", r["planet"] == "30BE0002804D0E" and abs(r["pos"][2] - 65600) < 1 and r["kinds"] == {"2": "EX_BLUE", "4": "CAVE1", "8": "SAND1", "16": "GAS1", "32": ""} and "list" not in r, r)
     ok("热点：面朝北时右手边是东", r["look"][1] > .99 and r["right"][0] > .99, r)
     ok("热点：范围有上限", len(hot("?range=99999999")["list"]) == len(hot("?range=60000")["list"]))
+    # 按符文查别的星球：半径、产物、名字来自那颗星球，中心用给定坐标；附近没有行星时也能查
+    stand(0, 0, -1)
+    away = spots(98304., 2)
+    for at, far in (("+12.50, -86.97", 9000), ("-89.5,10", 7000), ("0,0", 60000)):
+        a, o = (math.radians(float(v)) for v in at.split(","))
+        u = (math.cos(a) * math.sin(o), math.sin(a), math.cos(a) * math.cos(o))
+        r = hot("?" + urllib.parse.urlencode(dict(planet="20ab02804D0E", at=at, range=far)))
+        arc = lambda d: math.acos(max(-1, min(1, sum(x * y for x, y in zip(u, d))))) * 98304
+        need = [w for w in away if arc(w[2]) < far - 30]; got = {(k, g, x // 16, y // 16, z // 16) for k, g, _, x, y, z in r["list"]}
+        lost = [w for w in need if not any((w[0], w[1], (round(w[2][0] * 98304) + a) // 16, (round(w[2][1] * 98304) + b) // 16, (round(w[2][2] * 98304) + c) // 16) in got for a in (0, -8, 8) for b in (0, -8, 8) for c in (0, -8, 8))]
+        ok(f"按符文查星球不漏不多：中心 {at} 范围 {far}", not lost and len(need) <= len(r["list"]) <= len([w for w in away if arc(w[2]) < far + 30]) and len(need) > 50, (len(need), len(r["list"]), lost[:3]))
+        ok(f"按符文查星球的中心位置：{at}", all(abs(x * 98304 - y) < 1 for x, y in zip(u, r["pos"])), r["pos"])
+    r = hot("?planet=20AB02804D0E")
+    ok("按符文查星球：编号、名字、产物", (r["planet"], r["name"], r["radius"]) == ("20AB0002804D0E", "World 20AB0002804D0E/1", 98304) and r["kinds"] == {"2": "EX_YELLOW", "4": "CAVE1", "8": "ASTEROID1", "16": "GAS3", "32": "OXYGEN"} and "list" not in r, r)
+    ok("第一个符文是 0 时按第 1 颗，星系 0 号按 1 号", hot("?planet=000002804D0E")["planet"] == "10010002804D0E")
+    for q, why in (("20AB02804D0", "12 个"), ("20AB02804D0E1", "12 个"), ("20AB02804D0G", "不正确"), ("", "12 个"), ("50AB02804D0E", "只有 4 颗"), ("230002804D0E", "没有星系")):
+        ok(f"拒绝错误的符文 {q or '空'}", why in hot("?planet=" + q).get("error", ""), hot("?planet=" + q))
+    for at in ("91,0", "x", "nan,0", "0,361", "5"): ok(f"拒绝错误的中心坐标 {at}", "中心坐标" in hot("?planet=20AB02804D0E&at=" + at).get("error", ""))
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
     ok("没有面板标记不能改货币", http("/api/money?kind=0&value=1", "POST")[0] == 403 and wallet()[0] == 5)

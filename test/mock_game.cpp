@@ -231,7 +231,7 @@ cTkVector3 cGcCameraManager::GetNormalisedScreenPos(cTkBigPos const &p) const { 
 unsigned long cGcSolarSystem::GetUA() const { return 0x20BE0002804D0Eul & 0xFFFFFFFFFFFFFul; }
 cTkVector3 cGcGalaxyAttributeGenerator::GetStarSystemSunRotationAxis(unsigned long) { return {{0, 1, 0, 0}}; }
 cTkVector3 cGcRegionHotspots::GetSphericalPolarCoord(cTkVector3 const &, cTkVector3 const &p) { float r = sqrtf(p.v[0] * p.v[0] + p.v[1] * p.v[1] + p.v[2] * p.v[2]); return {{r, acosf(p.v[1] / r), atan2f(p.v[0], p.v[2]), 0}}; }
-char *cGcRegionHotspots::GetHotspotsTable() { *reinterpret_cast<float *>(kSpots + 0x360) = 900; return kSpots; }
+char *cGcRegionHotspots::GetHotspotsTable() { *reinterpret_cast<float *>(kSpots + 0x360) = 900; strcpy(kSpots + 4 * 32, "GAS3"); strcpy(kSpots + 4 * 32 + 16, "OXYGEN"); return kSpots; }
 void cGcRegionHotspots::GenerateHotspotsForPole(unsigned long ua, float r, int i, int j, List &l) {
     double t0 = i * M_PI / int(r * M_PI / 900 + .5), n = r * sin(t0) * 2 * M_PI / 900;
     for (int k = 0; k < 2; k++) {
@@ -239,8 +239,27 @@ void cGcRegionHotspots::GenerateHotspotsForPole(unsigned long ua, float r, int i
         double t = t0 + ((h & 255) / 255. - .5) * .9 * 900 / r, p = n > 0 ? (j + ((h >> 8 & 255) / 255. - .5) * .9) * 2 * M_PI / n : 0; sHotspot s{};
         s.dir.v = {float(sin(t) * sin(p)), float(cos(t)), float(sin(t) * cos(p)), 0}; s.r = r; s.type = 1 << (h >> 16) % 5; s.grade = (h >> 20) % 4; s.size = 80 + (h >> 24) % 100;
         l.ptr[l.size++] = s; } }
-void cGcRegionHotspots::GetNearbyHotspots(unsigned long ua, cTkVector3 const &, List &l) { GenerateHotspotsForPole(ua, 65536, 50, 1, l); }
+void cGcRegionHotspots::GetNearbyHotspots(unsigned long ua, cTkVector3 const &, List &l) { GenerateHotspotsForPole(ua, (ua >> 40 & 0xFFF) == 0x0BE ? 65536 : 98304, 50, 1, l); }
 TkID<128> cGcRegionHotspots::GetHotpotSubstanceID(eLinkNetworkType n, eHotspotType t, unsigned long) { TkID<128> o{}; if (n == 1 && t < 32) strcpy(o.s, t == 2 ? "EX_BLUE" : t == 4 ? "CAVE1" : t == 8 ? "SAND1" : "GAS1"); return o; }
+// 按编号现算的星球：只有第 1 到 0x200 号星系存在，每个星系 4 颗，生态都是 4 号
+struct cTkClassPointer { void *p; uint32_t hash; bool own; ~cTkClassPointer() {} };
+struct cGcSolarSystemData { char raw[0x25E0]; X static cTkClassPointer ClassPointerCreate(); };
+struct cGcGalaxyVoxelAttributesData { X void SetDefaults(); }; struct cGcGalaxyStarAttributesData { X void SetDefaults(); };
+struct cGcGalaxyAttributesAtAddress { char raw[0x770]; }; struct cGcPlanetGenerationInputData { int index; char rest[0x54]; };
+struct PlanetGenerationQuery { char name[0x80]; int biome, sub; char ids[3][16]; char rest[0x170 - 0xB8]; }; struct cGcPlanetGenerationWonderQuery;
+struct cGcFrontendPagePortalRunes { X static bool CheckUAIsValid(unsigned long, unsigned long &, bool, bool); };
+struct cGcPlanetGenerator { X void GenerateQueryInfo(PlanetGenerationQuery &, cGcPlanetGenerationInputData const &, unsigned long, bool); };
+struct cGcWonderUtils {
+    X static void GenerateSystemDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &);
+    X static void GenerateSystemAndPlanetDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &, int &, cGcPlanetGenerationWonderQuery &); };
+cTkClassPointer cGcSolarSystemData::ClassPointerCreate() { return {new cGcSolarSystemData{}, 1, true}; }
+void cGcGalaxyVoxelAttributesData::SetDefaults() {} void cGcGalaxyStarAttributesData::SetDefaults() {}
+bool cGcFrontendPagePortalRunes::CheckUAIsValid(unsigned long ua, unsigned long &to, bool, bool) { to = ua; return (ua >> 40 & 0xFFF) <= 0x200; }
+void cGcWonderUtils::GenerateSystemDataFromDiscovery(unsigned long const &, cGcSolarSystemData &d, cGcGalaxyAttributesAtAddress &) { *reinterpret_cast<int *>(d.raw + 0x2544) = 4; for (int i = 0; i < 4; i++) *reinterpret_cast<int *>(d.raw + 0x2180 + i * 0x58) = i; }
+void cGcWonderUtils::GenerateSystemAndPlanetDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &, int &, cGcPlanetGenerationWonderQuery &) {}
+void cGcPlanetGenerator::GenerateQueryInfo(PlanetGenerationQuery &q, cGcPlanetGenerationInputData const &in, unsigned long ua, bool) {
+    if (reinterpret_cast<char *>(this) != kSys + 0x522B30) abort();
+    snprintf(q.name, sizeof q.name, "World %lX/%d", ua, in.index); q.biome = 4; strcpy(q.ids[0], "EX_YELLOW"); strcpy(q.ids[1], "CAVE1"); strcpy(q.ids[2], "ASTEROID1"); }
 static void look() { FILE *f = fopen((std::string(getenv("HOME") ?: ".") + "/here").c_str(), "r"); if (!f) return;
     float h[6]; int n; if (fscanf(f, "%d %f %f %f %f %f %f", &n, h, h + 1, h + 2, h + 3, h + 4, h + 5) == 7) memcpy(kHere, h, sizeof h), *reinterpret_cast<int *>(kSys + 0x5196D0) = n; fclose(f); }
 static void solar() { *reinterpret_cast<int *>(kSys + 0x2544) = 5; *reinterpret_cast<int *>(kSys + 0x5196D0) = kWorld;

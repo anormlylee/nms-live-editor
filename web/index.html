@@ -52,11 +52,17 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 #hotList{display:flex;flex-direction:column;gap:4px;margin-top:10px}
 .spot{display:grid;grid-template-columns:minmax(0,1fr) auto 7em;gap:2px 14px;text-align:left;background:var(--pane);font-variant-numeric:tabular-nums}.spot b{font-weight:600}.spot span{color:var(--text)}.spot small{grid-column:1/-1;color:var(--dim)}.spot[aria-pressed=true]{border-color:var(--hot)}
 #arrow{font-size:72px;line-height:1.1;text-align:center;color:var(--hot);transition:transform .3s}#goalFar{font-size:26px;color:var(--text);text-align:center;font-variant-numeric:tabular-nums}#goalTurn{text-align:center;color:var(--text)}aside h2{margin:10px 0 0}
+.rune{display:block;width:100%;aspect-ratio:1;fill:currentColor}.pick2{display:flex;gap:6px}.pick2 button[aria-pressed=true]{border-color:var(--hot);color:var(--hot)}
+.runes{display:grid;grid-template-columns:repeat(12,minmax(0,40px));gap:4px;width:100%}.runes span{border:1px solid var(--line);border-radius:4px;padding:4px;aspect-ratio:1;color:var(--hot)}.runes .next{border-color:var(--hot)}
+.pad{display:grid;grid-template-columns:repeat(8,minmax(0,56px));gap:6px;width:100%}.pad button{padding:7px}.ask .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ask input.wide{width:13em}
+.mini{display:inline-flex;gap:3px;vertical-align:middle;color:var(--text)}.mini .rune{width:20px}aside .mini{flex-wrap:wrap}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
 </style>
 </head>
 <body>
 <header><h1>无人深空 实时背包</h1><div id="link" role="status">正在连接游戏</div><div id="note" role="status"></div></header>
+<!-- 传送门的 16 个符文，轮廓取自 Ghuyajil 制作的 NMS Glyphs Mono 字体 -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0"><symbol id="r0" viewBox="38 -856 946 946"><path d="M324-153L320-154Q286-181 265-188L261-193L257-211L265-218Q283-213 298-205L329-184L348-198Q383-221 416-222Q449-222 487-199L508-184L528-198Q563-221 597-222Q631-222 668-200L690-184L714-201Q726-209 741-214L749-207L745-188L742-183Q725-175 699-154L695-153L685-153L681-154Q632-194 597-193Q563-192 518-154L514-153L503-153L499-154Q450-194 417-193Q383-192 338-154L334-153L324-153ZM324-218L320-220Q280-253 253-257L248-261L244-279L251-286Q276-283 311-262L329-250L348-263Q383-286 416-287Q450-287 487-265L508-250L528-263Q563-286 597-287Q631-287 668-265L690-250L721-271Q736-279 755-284L763-277L759-257L754-258L755-254Q727-244 699-220L695-218L685-218L681-220Q633-260 597-258Q562-257 518-220L514-218L503-218L499-220Q451-259 417-258Q381-256 338-220L334-218L324-218ZM324-282L320-283Q275-321 241-321L235-326L232-343L238-350Q273-350 308-328L329-313L348-327Q383-350 416-351Q449-351 487-328L508-313L528-327Q563-350 597-351Q630-351 668-328L690-313L707-326Q739-347 769-350L776-343L772-324L767-325L767-321Q739-317 699-283L695-282L685-282L681-283Q632-323 597-322Q563-321 518-283L514-282L503-282L499-283Q450-323 417-322Q383-321 338-283L334-282L324-282ZM140-344Q104-374 78-381Q65-384 68-398Q71-412 86-408Q105-402 117-395L149-374L166-386Q192-403 206-407L223-411L242-455Q281-531 353-572Q425-612 501-612Q577-613 650-573Q723-533 764-457L783-413L802-410Q824-406 849-390L871-376L904-397Q923-408 937-410Q950-413 954-399Q957-386 943-382Q917-377 879-346Q870-339 861-346Q813-386 778-384Q744-383 699-346Q690-339 681-346Q633-386 597-384Q562-383 518-346Q508-338 499-346Q451-385 417-384Q383-383 338-346Q329-339 320-346Q272-386 237-384Q206-383 158-344Q149-337 140-344ZM329-375L348-389Q383-412 416-413Q450-413 487-391L508-375L528-389Q563-412 597-413Q631-413 668-391L690-376L705-387Q729-402 742-406L754-409L737-445Q707-499 658-534Q610-568 556-578Q501-587 447-578Q393-568 346-534Q299-499 270-446L254-411L267-409Q285-404 310-389L329-375Z"/></symbol><symbol id="r1" viewBox="96 -789 807 807"><path d="M840-314Q847-274 777-231Q807-238 817-233Q739-189 537-172Q486-164 458-154Q430-145 422-136Q415-128 417-116Q389-124 403-145Q412-159 440-173L252-193Q175-282 144-225Q120-240 127-272Q137-319 211-335Q263-347 339-339Q380-363 427-434Q457-499 589-548L880-655Q874-637 863-625L586-521Q514-494 477-452L854-579Q847-564 836-549L561-453Q542-447 528-442Q515-437 503-432Q491-427 484-424Q477-422 470-417Q463-412 460-410Q457-409 452-403Q447-397 446-396Q445-395 440-387Q435-379 434-377L820-501Q816-484 798-467L424-346Q415-333 411-313L642-381Q648-381 646-378Q643-371 612-346L427-291Q438-268 521-245Q587-226 640-224Q694-223 732-236Q769-250 794-268Q818-287 840-314ZM168-284Q241-258 263-219Q488-189 600-203Q556-206 510-218Q463-231 435-242Q407-254 355-278Q320-294 286-302Q253-310 220-306Q187-303 168-284Z"/></symbol><symbol id="r2" viewBox="200 -678 623 623"><path d="M430-121L430-206L240-206Q230-206 226-216Q223-225 231-231Q306-292 430-312L430-597L231-597Q217-597 217-611Q217-625 231-625L443-625Q457-625 457-611L457-560L565-560L565-611Q565-625 579-625L791-625Q805-625 805-611Q805-597 791-597L593-597L593-312Q716-292 791-231Q799-225 796-216Q792-206 782-206L593-206L593-121Q593-107 579-107Q565-107 565-121L565-288Q540-291 512-291Q484-291 457-288L457-121Q457-107 443-107Q430-107 430-121ZM430-234L430-284Q348-269 288-235L285-234L430-234ZM737-234L735-236Q677-269 593-284L593-234L737-234ZM457-316Q484-319 512-319Q540-319 565-316L565-469L457-469L457-316ZM327-462Q316-456 304-460Q292-464 286-476Q281-487 285-499Q289-511 300-516Q311-521 323-517Q335-513 340-502Q346-491 342-479Q338-467 327-462ZM723-462Q712-456 700-460Q688-464 682-476Q677-487 681-499Q685-511 696-516Q707-521 719-517Q731-513 736-502Q742-491 738-479Q734-467 723-462ZM565-497L565-532L457-532L457-497L565-497Z"/></symbol><symbol id="r3" viewBox="130 -766 784 784"><path d="M194-550Q173-572 170-604Q167-635 186-664Q204-714 252-729Q300-744 343-702Q386-661 389-568Q392-447 410-379Q428-311 478-282Q546-242 590-200Q634-159 675-103Q715-48 771-53Q817-57 833-97Q856-158 781-236Q775-242 769-248Q832-231 855-168Q877-108 847-62Q810-5 721-31Q683-43 638-71Q636-58 624-26Q614-21 595-25Q605-47 614-87Q589-100 569-115Q556-62 540-26Q523-22 512-27Q530-62 548-130Q526-145 504-174Q478-82 455-26Q437-22 426-29Q454-82 482-200Q464-214 445-244Q398-95 367-26Q348-22 340-30Q378-120 424-274Q396-301 382-378Q368-454 361-589Q358-652 324-682Q291-712 255-698Q219-685 208-640Q207-591 194-550Z"/></symbol><symbol id="r4" viewBox="157 -744 710 710"><path d="M487-61Q353-71 265-173Q177-275 187-409Q197-543 299-632Q401-720 535-710Q569-707 600-698Q623-693 631-685Q633-682 628-681Q526-658 462-583Q399-508 391-407L808-407Q800-518 724-594Q739-602 750-606Q847-503 836-361Q829-256 760-176Q751-179 733-187Q801-261 808-363Q808-366 808-372Q809-377 809-380L390-380Q392-280 462-194Q533-109 631-90Q637-89 622-80Q621-79 620-79Q613-76 603-73Q602-72 600-72L599-72Q544-57 487-61ZM363-409Q370-499 421-571Q472-643 551-680Q539-682 533-682Q410-691 316-610Q223-530 214-407L363-407L363-409Z"/></symbol><symbol id="r5" viewBox="147 -746 728 728"><path d="M494-60L326-506Q321-520 319-531Q319-531 319-547Q320-615 372-670Q424-724 511-726Q598-724 650-670Q702-615 703-547L703-531Q701-520 696-506L529-61Q522-39 511-39Q501-39 494-60ZM489-176L493-176L493-686L490-688L461-682Q412-667 384-628Q356-590 355-547L355-536Q355-533 360-519L489-176ZM534-176L662-519L668-536Q668-536 668-547Q667-589 638-628Q610-667 561-682L532-688L529-686L529-176L534-176Z"/></symbol><symbol id="r6" viewBox="114 -790 790 790"><path d="M163-120Q150-120 150-133Q150-146 163-146L191-146Q136-178 144-264L344-264L344-604Q332-609 327-622Q322-635 327-647Q332-660 344-665Q357-670 370-665Q383-660 388-648Q393-635 388-622Q384-610 371-605L371-264L534-264L534-466Q534-479 548-479Q562-479 562-466L562-264L652-264L652-354Q652-368 666-368Q680-368 680-354L680-264L879-264Q881-175 831-146L854-146Q867-146 867-133Q867-120 854-120L163-120ZM847-225Q847-241 830-239L194-239Q176-241 176-225Q176-191 204-170Q232-150 277-146L746-146Q791-150 819-170Q847-191 847-225Z"/></symbol><symbol id="r7" viewBox="154 -750 713 713"><path d="M312-69Q286-101 280-142Q274-184 287-222Q300-259 337-287Q374-315 427-320L453-321L454-375L266-374Q253-375 250-382L248-396L252-410Q256-416 266-416L455-416L456-466L429-466Q375-471 338-500Q301-528 288-566Q275-603 281-644Q287-686 313-718Q323-730 334-720Q346-710 336-699Q315-674 310-640Q306-606 316-576Q327-545 358-522Q389-500 434-496L456-495L457-515Q457-524 464-530Q472-535 480-532Q488-528 489-515L488-267L495-255Q506-237 512-237Q516-237 529-255L537-267L536-515Q537-529 545-533Q553-537 560-531Q568-525 568-515L569-495L591-496Q636-500 666-523Q697-546 708-576Q718-607 714-640Q709-674 688-699Q678-710 690-720Q701-730 711-718Q737-686 742-644Q748-603 735-566Q722-528 685-500Q648-471 595-466L569-466L570-416L757-416Q766-416 770-410L774-396L772-382Q767-375 756-374L571-375L571-321L597-320Q650-315 687-286Q724-258 736-220Q749-183 743-142Q737-101 712-69Q702-57 691-67Q679-77 689-88Q710-113 715-146Q720-180 710-210Q699-241 669-264Q639-287 594-291L572-291L573-226Q574-209 560-202Q547-194 511-194Q478-194 464-202Q451-209 452-226L453-291L431-291Q386-287 356-264Q326-241 316-210Q305-180 310-146Q314-113 335-88Q345-77 333-67Q322-57 312-69Z"/></symbol><symbol id="r8" viewBox="96 -781 831 831"><path d="M510-170Q465-231 464-291L464-361Q463-366 460-369Q456-372 452-373Q447-374 442-374Q436-373 431-370Q426-368 422-365Q418-362 416-358Q414-353 414-349Q415-345 412-344Q410-342 404-341Q320-338 260-340Q199-341 162-360Q126-378 119-418Q138-425 191-425L464-425L464-445L191-445Q138-445 119-452Q126-492 162-510Q199-529 260-530Q320-532 404-529Q407-529 408-528Q410-528 412-527Q413-526 414-524Q414-523 414-521Q413-505 436-498Q459-491 464-508L464-560L459-562Q351-593 351-709L351-731Q351-744 365-744Q379-744 379-731L379-709Q379-607 480-585Q491-583 491-571L492-291Q493-256 500-237Q508-218 527-192Q572-146 584-80Q597-14 575 13Q574 10 570-26Q567-63 554-102Q540-140 510-170ZM530-313L531-571Q531-583 542-585Q643-607 643-709L643-731Q643-744 657-744Q671-744 671-731L671-709Q671-593 563-562L558-560L558-509Q562-491 586-498Q609-505 608-521Q607-525 610-526Q612-528 618-529Q702-532 762-530Q823-529 860-510Q896-492 903-452Q884-445 831-445L558-445L558-425L831-425Q884-425 903-418Q896-378 860-360Q823-341 762-340Q702-338 618-341Q615-341 614-342Q612-342 610-343Q609-344 608-346Q608-347 608-349Q608-360 597-368Q586-376 573-374Q560-373 558-360L558-291Q556-260 548-237Q533-255 530-313ZM382-365Q355-379 344-399Q218-397 161-397Q181-373 223-368Q265-363 382-365ZM861-397Q804-397 678-399Q667-379 640-365Q757-363 799-368Q841-373 861-397ZM382-505Q265-507 223-502Q181-497 161-473Q218-473 344-471Q355-491 382-505ZM861-473Q841-497 799-502Q757-507 640-505Q667-491 678-471Q804-473 861-473Z"/></symbol><symbol id="r9" viewBox="160 -736 713 713"><path d="M570-51Q626-65 661-109Q696-153 698-209Q700-274 665-334Q630-394 563-418Q597-377 594-326Q591-276 566-230Q542-184 498-148Q455-112 406-101Q351-88 292-115Q234-142 218-198Q252-150 306-132Q359-115 411-134Q471-155 514-208Q557-260 558-329Q522-270 450-260Q378-251 308-286Q239-320 205-380Q187-411 184-450Q180-490 195-528Q210-567 242-588Q206-542 205-486Q204-429 237-384Q277-330 343-304Q409-279 478-304Q407-322 378-390Q350-459 368-537Q385-615 436-663Q477-702 539-708Q601-713 647-674Q593-698 538-686Q484-675 448-632Q405-582 396-516Q386-451 423-382Q423-432 456-472Q489-513 538-532Q586-550 642-553Q698-556 744-532Q795-508 824-450Q853-391 830-338Q834-397 804-444Q773-490 720-509Q680-521 640-522Q599-524 556-506Q513-488 483-452Q547-474 608-436Q670-399 703-330Q736-260 727-193Q720-137 674-92Q628-46 570-51ZM546-369Q550-388 540-405Q529-422 509-427Q490-431 473-420Q456-410 451-390Q447-371 458-354Q468-337 488-332Q507-328 524-338Q541-349 546-369Z"/></symbol><symbol id="rA" viewBox="200 -704 621 621"><path d="M511-100L257-247L257-540L511-686L765-540L765-247L511-100ZM524-144L717-256L524-368L524-144ZM494-147L494-368L303-257L494-147ZM733-281L733-506L539-393L733-281ZM289-284L479-393L289-503L289-284ZM494-419L494-640L303-530L494-419ZM524-419L717-531L524-642L524-419ZM438-507Q425-504 414-512Q403-520 400-533Q398-546 405-557Q412-568 426-571Q439-574 450-566Q461-558 464-545Q466-532 459-521Q452-510 438-507Z"/></symbol><symbol id="rB" viewBox="78 -777 876 876"><path d="M561-322Q486-275 362-283Q401-260 448-254Q504-251 544-227Q554-217 540-209Q437-153 344-257Q331-280 298-294Q282-297 262-302Q243-308 230-313Q216-318 194-328Q171-339 163-343Q155-347 130-360Q106-372 104-373Q103-404 136-426Q170-447 260-459Q349-471 507-455Q526-453 532-454Q538-455 555-463Q592-478 617-490Q638-503 639-480Q639-468 635-447Q702-446 828-525Q824-469 820-441Q814-435 791-421Q889-425 929-394Q795-411 685-373Q644-354 595-339Q607-328 618-320Q629-311 640-305Q651-299 659-294Q667-289 679-286Q691-283 696-281Q702-279 714-278Q726-276 730-276Q733-276 747-275Q761-274 763-274Q739-265 718-263Q696-261 655-275Q614-289 561-322ZM241-372Q250-371 252-380Q253-388 247-394Q239-402 249-401Q264-401 268-387Q271-380 268-371Q470-385 571-364Q618-374 676-401Q733-420 775-439Q787-446 794-455Q801-464 802-468Q803-472 805-483Q802-481 786-472Q770-463 764-460Q759-458 744-450Q730-443 720-440Q711-437 696-432Q682-427 667-424Q652-421 635-419Q619-418 616-425Q612-432 617-442Q619-462 616-462Q615-462 613-460Q555-427 516-430Q425-443 342-440Q260-436 202-422Q145-409 143-392Q146-375 241-372ZM220-345Q302-308 396-308Q490-307 536-338Q522-348 416-348Q309-349 220-345Z"/></symbol><symbol id="rC" viewBox="128 -776 766 766"><path d="M456-215L456-32L228-32Q211-44 228-54L271-56Q284-231 414-300L496-519L445-657L446-754L470-755L469-665L511-552L554-665L552-755L576-754L577-657L527-519L608-300Q738-231 751-56L795-54Q812-44 795-32L567-32L567-215L456-215Z"/></symbol><symbol id="rD" viewBox="86 -819 851 851"><path d="M409 8L409-13L418-40L422-105L405-142Q360-151 321-148Q283-145 245-123Q237-121 232-126Q228-130 228-140Q232-174 238-192Q243-210 260-230Q277-251 312-264Q347-277 405-288Q423-290 425-315L437-606Q449-732 499-788Q506-795 511-795Q516-795 523-788Q573-732 585-606L597-315Q599-290 617-288Q675-277 710-264Q745-251 762-230Q779-210 784-192Q790-174 794-140Q794-130 790-126Q785-121 777-123Q739-145 701-148Q662-151 617-142L600-105L605-40L613-13L613 8L409 8ZM492-22L492-188L530-188L530-22L578-22L576-31Q574-35 574-38L570-103Q570-113 572-118L589-154Q595-168 610-171Q660-182 704-178Q728-176 747-170L760-165L756-182Q752-198 740-210Q712-240 612-258Q592-261 580-278Q568-294 566-314L554-603L550-639Q540-710 517-746L511-754L505-746Q482-710 472-639L468-603L456-314Q454-294 442-278Q430-261 410-258Q310-240 282-210Q270-198 266-182L262-165L276-170Q295-176 318-178Q362-182 412-171Q427-168 433-154L450-118Q452-113 452-103L448-38Q448-33 447-31L444-22L492-22Z"/></symbol><symbol id="rE" viewBox="158 -726 705 705"><path d="M443-45L440-49L440-322L194-619L193-624Q201-642 219-645L223-643L474-341Q478-337 478-329L478-49L475-45Q459-41 443-45ZM547-45L544-49L544-329Q544-336 548-341L799-643L803-645Q819-642 829-624L829-619L583-322L583-49L579-45Q563-41 547-45ZM496-389L360-551Q350-563 359-575L458-703L463-704Q479-696 488-685L488-680L399-564L511-430L623-564L534-680L534-684Q543-704 561-705L565-703L663-575Q672-562 663-551L526-388Q509-376 496-389ZM336-584L331-585L251-680L251-686Q264-700 275-706L281-705L360-610L361-605Q355-592 336-584ZM662-604L662-610L742-705L747-706Q760-699 771-686L771-680L691-585L686-584Q674-590 662-604Z"/></symbol><symbol id="rF" viewBox="142 -762 738 738"><path d="M511-634L442-515L580-515L511-634ZM390-484L512-695L633-484L390-484ZM216-123L354-123L285-242L216-123ZM407-93L163-93L285-303L407-93ZM807-123L738-242L669-123L807-123ZM737-303L859-92L616-93L737-303ZM511-92L338-393L685-394L511-92ZM511-153L634-366L388-366L511-153Z"/></symbol></svg>
 <nav id="nav" aria-label="功能菜单"></nav>
 <main id="main"></main>
 <aside id="side"></aside>
@@ -121,7 +127,13 @@ async function setMoney(kind,value,box){
 }
 // 找热点：模块给出行星、玩家位置朝向和一定范围内的全部热点，筛选、组合和指路都在网页里算
 const POWER='POWER',FAR=60000
-let hot=null,spots=null,hits=[],goal=null,hotBusy=false,hotNote='',want={kind:[],grade:[3],by:[POWER],byGrade:[],gap:1000,range:10000}
+// hot 是正在查的星球，live 是玩家脚下的星球；用符文查别的星球（away）时两者不同，人到了那里就自动合一
+let hot=null,live=null,away=false,spots=null,hits=[],goal=null,hotBusy=false,hotNote='',want={kind:[],grade:[3],by:[POWER],byGrade:[],gap:1000,range:10000,runes:'',at:''}
+const RUNES=['日落','鸟','脸','恐龙','日食','气球','船','虫子','蜻蜓','旋涡','立方体','鱼','帐篷','火箭','树','三角']
+const rune=c=>`<svg class="rune" aria-hidden="true"><use href="#r${c}"/></svg>`
+const runesOf=planet=>planet.slice(0,4)+planet.slice(6)   // 星球编号去掉中间两位银河号就是符文
+const mini=code=>el('span',{className:'mini',role:'img',ariaLabel:'符文 '+[...code].map(c=>RUNES[parseInt(c,16)]).join('、'),title:code,innerHTML:[...code].map(rune).join('')})
+const center=()=>{const m=want.at.trim().match(/^([+-]?\d+(?:\.\d+)?)\s*[,，\s]\s*([+-]?\d+(?:\.\d+)?)$/);return m&&Math.abs(m[1])<=90&&Math.abs(m[2])<=180?[+m[1],+m[2]]:null}
 try{want={...want,...JSON.parse(localStorage.hot||'{}')}}catch{}
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],unit=a=>{const l=Math.sqrt(dot(a,a))||1;return a.map(v=>v/l)}
 const arc=(a,b)=>Math.acos(Math.max(-1,Math.min(1,dot(unit(a),unit(b)))))*hot.radius
@@ -138,20 +150,33 @@ function saveWant(){try{localStorage.hot=JSON.stringify(want)}catch{}}
 async function pollHot(){
   if(group!=='hot'||document.hidden||hotBusy||!state)return
   let r;try{r=await(await fetch('/api/hotspots')).json()}catch{r={ok:false,old:true}}
-  if(group!=='hot'||!state)return
+  if(group!=='hot'||!state||hotBusy)return
+  live=r.ok?r:null
+  if(away){
+    if(!live||live.planet!==hot?.planet)return drawHot(),drawGuide()
+    away=false;hot=live;$('main').replaceChildren();drawHot();return goal?drawGuide():search()   // 到了要去的星球，已选的那一处直接开始指路
+  }
   if(!r.ok){hotNote=r.old?'读不到热点。如果刚更新过修改器，存档后重启一次游戏即可。':r.error;hot=spots=goal=null;hits=[];drawHot();drawGuide();return}
   const moved=hot?.planet!==r.planet;hot=r;hotNote=''
-  if(moved){spots=goal=null;hits=[];$('main').replaceChildren();drawHot();return search()}
+  if(moved){spots=goal=null;hits=[];drawHot();return search()}
   drawHot();drawGuide()
 }
 async function search(){
-  if(hotBusy||!hot)return
-  hotBusy=true;$('hotGo').disabled=true;$('hotSay').textContent='正在搜索'
-  let r;try{r=await(await fetch('/api/hotspots?range='+want.range)).json()}catch{r={ok:false,error:'连不上游戏'}}
-  hotBusy=false;if(!$('hotGo'))return;$('hotGo').disabled=false
-  if(!r.ok||!r.list){$('hotSay').textContent=r.error||'没有读到热点';return}
-  hot=r;goal=null;spots=r.list.map(([t,grade,size,x,y,z])=>({id:idOf(t),grade,size,p:[x,y,z]})).filter(s=>s.id);sift()
+  if(hotBusy||!hot&&!away)return
+  if(away){
+    const say=want.runes.length<12?`还差 ${12-want.runes.length} 个符文。`:want.at.trim()&&!center()?'中心坐标没看懂，请写成“纬度, 经度”，比如 +0.24, -86.97；不知道就留空。':''
+    if(say){hotNote=say;drawHot();$('hotSay').textContent=say;return}
+  }
+  const q=new URLSearchParams(away?{planet:want.runes,at:(center()||[0,0]).join(),range:center()?want.range:FAR}:{range:want.range}),code=q.get('planet')
+  hotBusy=true;if($('hotGo'))$('hotGo').disabled=true;$('hotSay').textContent='正在搜索'
+  let r;try{r=await(await fetch('/api/hotspots?'+q)).json()}catch{r={ok:false,error:'连不上游戏'}}
+  hotBusy=false;if($('hotGo'))$('hotGo').disabled=false
+  if(group!=='hot'||(away?want.runes:null)!==code)return
+  if(away&&r.ok&&r.name===undefined)r={ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可按符文查星球。'}
+  if(!r.ok||!r.list){if(away){hot=spots=goal=null;hits=[]}hotNote=r.error||'没有读到热点';drawHot();$('hotSay').textContent=hotNote;drawGuide();return}
+  hot=r;goal=null;hotNote='';spots=r.list.map(([t,grade,size,x,y,z])=>({id:idOf(t),grade,size,p:[x,y,z]})).filter(s=>s.id);drawHot();sift()
 }
+function travel(on){if(away===on)return;away=on;hot=on?null:live;spots=goal=null;hits=[];hotNote='';drawHot();drawGuide();if(on?want.runes.length===12:hot)search()}
 // 逐个热点看条件：种类和等级对得上，并且“附近还要有”里选的每一种，都在限定距离内至少有一个
 function sift(){
   if(!spots)return
@@ -164,12 +189,13 @@ function sift(){
     for(let x=-1;x<2;x++)for(let y=-1;y<2;y++)for(let z=-1;z<2;z++)for(const o of box.get([a+x,b+y,c+z].join())||[]){const d=gapOf(s.p,o.p);if(o!==s&&d<=near)pals.push({...o,d})}
     if(by.every(id=>pals.some(o=>o.id===id)))hits.push({...s,pals:pals.sort((m,n)=>m.d-n.d)})
   }
-  hits.sort((a,b)=>arc(hot.pos,a.p)-arc(hot.pos,b.p))
-  const gone=want.kind.filter(id=>!kindsHere().includes(id)),what=`${far(want.range)} 范围内`
+  const loose=away&&!center(),mate=loose&&by.length   // 查别的星球又没给中心坐标时，离中心多远没有意义，改按附近热点的远近排
+  hits.sort((a,b)=>mate?a.pals[0].d-b.pals[0].d:arc(hot.pos,a.p)-arc(hot.pos,b.p))
+  const gone=want.kind.filter(id=>!kindsHere().includes(id)),what=`${away?`以 ${where(hot.pos)} 为中心，`:''}${far(loose?FAR:want.range)} 范围内`
   let say
   if(!want.kind.length)say='先在“要找的”里选至少一种。'
   else if(gone.length&&gone.length===want.kind.length)say=`这颗行星没有${gone.map(kindName).join('、')}。`
-  else if(hits.length)say=`${what}找到 ${hits.length} 处，由近到远${hits.length>100?'列出前 100 处':'排列'}。`
+  else if(hits.length)say=`${what}找到 ${hits.length} 处，${mate?'按与附近热点的距离':''}由近到远${hits.length>100?'列出前 100 处':'排列'}。`
   else if(!main.length)say=`${what}没有符合种类和等级的热点，可以加大搜索范围。`
   else{
     const others=spots.filter(s=>by.includes(s.id)&&ok(s,want.byGrade)).slice(0,20000);let best=null
@@ -189,31 +215,52 @@ function chips(label,list,key){
     const b=el('button',{textContent:t,onclick(){want[key]=want[key].includes(v)?want[key].filter(k=>k!==v):[...want[key],v];b.setAttribute('aria-pressed',want[key].includes(v));saveWant();sift()}})
     b.setAttribute('aria-pressed',want[key].includes(v));return b}))
 }
+// 选星球：脚下的，或者用传送门的 12 个符文指定。点符文、直接敲 0-9 A-F、粘贴代码都行
+function placePicker(){
+  const pick=el('div',{className:'pick2',role:'group',ariaLabel:'查哪颗星球'},...[[false,'我脚下的星球'],[true,'用符文指定星球']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){travel(v)}});b.setAttribute('aria-pressed',away===v);return b}))
+  if(!away)return el('section',{className:'ask'},pick)
+  const row=el('div',{className:'runes'}),code=el('input',{className:'wide',maxLength:40,value:want.runes,placeholder:'20BE02804D0E',spellcheck:false,autocomplete:'off'}),at=el('input',{className:'wide',value:want.at,placeholder:'+0.24, -86.97',autocomplete:'off'})
+  const show=()=>{row.replaceChildren(...Array.from({length:12},(_,k)=>el('span',{className:k===want.runes.length?'next':'',title:want.runes[k]?RUNES[parseInt(want.runes[k],16)]:'',innerHTML:want.runes[k]?rune(want.runes[k]):''})));row.setAttribute('role','img');row.ariaLabel=`已输入 ${want.runes.length} 个符文：${[...want.runes].map(c=>RUNES[parseInt(c,16)]).join('、')||'无'}`}
+  const set=v=>{v=v.toUpperCase().replace(/[^0-9A-F]/g,'').slice(0,12);if(v!==want.runes){want.runes=v;saveWant();hotNote='';if(hot){const m=$('main'),all='.ask button,.ask input',k=[...m.querySelectorAll(all)].indexOf(document.activeElement);hot=spots=goal=null;hits=[];drawHot();drawGuide();m.querySelectorAll(all)[k]?.focus();return}}code.value=v;show();if($('hotSay'))drawHot()}
+  code.oninput=()=>set(code.value);at.onchange=()=>{want.at=at.value;saveWant()}
+  code.onkeydown=at.onkeydown=e=>{if(e.key==='Enter'){want.at=at.value;saveWant();search()}}
+  const pad=el('div',{className:'pad',role:'group',ariaLabel:'符文键盘'},...RUNES.map((n,k)=>el('button',{title:`${n}（${k.toString(16).toUpperCase()}）`,ariaLabel:n,innerHTML:rune(k.toString(16).toUpperCase()),onclick(){if(want.runes.length<12)set(want.runes+k.toString(16))}})))
+  show()
+  return el('section',{className:'ask'},pick,row,pad,
+    el('div',{className:'line'},el('button',{textContent:'退一个',onclick(){set(want.runes.slice(0,-1))}}),el('button',{textContent:'清空',onclick(){set('')}}),el('label',{},'或输入代码',code)),
+    el('label',{},'搜索中心的坐标，可不填',at),el('button',{id:'hotGo',className:'go',textContent:'查这颗星球',onclick(){want.at=at.value;saveWant();search()}}),
+    el('p',{className:'empty',textContent:'符文按你现在所在的银河查找。中心坐标可以填传送门或别人基地的位置；到了那颗星球后，选中的结果会自动开始指路。'}))
+}
 function drawHot(){
-  const m=$('main')
-  if(!hot){if($('hotHere')||!$('hotWait'))m.replaceChildren(el('h2',{textContent:'找热点'}),el('p',{id:'hotWait',className:'empty'}));$('hotWait').textContent=hotNote||'正在读取当前行星';return}
-  if(!$('hotHere')){
-    const kinds=kindsHere().map(id=>[id,kindName(id)]),grades=[3,2,1,0].map(g=>[g,'CBAS'[g]+' 级'])
-    const num=(key,t,max)=>{const n=el('input',{type:'number',min:1,max,value:want[key]});n.onchange=()=>{const v=Math.min(max,Math.max(1,Math.round(+n.value)||want[key]));n.value=want[key]=v;saveWant();key==='range'?search():sift()};return el('label',{},t,n)}
-    m.replaceChildren(el('h2',{textContent:'找热点'}),el('p',{id:'hotHere',className:'empty'}),
-      el('section',{className:'ask'},el('h3',{textContent:'要找的'}),chips('种类，可多选',kinds,'kind'),chips('等级，可多选，不选就是不限',grades,'grade')),
-      el('section',{className:'ask'},el('h3',{textContent:'附近还要有'}),chips('种类，可多选，选中的每一种都要有；不选就不要求',kinds,'by'),chips('等级，可多选，不选就是不限',grades,'byGrade'),num('gap','相距不超过（u）',20000)),
-      el('section',{className:'ask'},num('range',`搜索范围，以你为中心（u），最多 ${FAR.toLocaleString('en-US')}`,FAR),el('button',{id:'hotGo',className:'go',textContent:'以当前位置重新搜索',onclick:search})),
-      el('p',{id:'hotSay',className:'empty',role:'status'}),el('div',{id:'hotList'}))
-    if(spots)return sift()
+  const m=$('main'),key=`${away}/${hot?.planet||''}`
+  if(!$('hotSay')||m.shown!==key){
+    m.shown=key
+    const parts=[el('h2',{textContent:'找热点'}),placePicker()]
+    if(hot){
+      const kinds=kindsHere().map(id=>[id,kindName(id)]),grades=[3,2,1,0].map(g=>[g,'CBAS'[g]+' 级'])
+      const num=(key,t,max)=>{const n=el('input',{type:'number',min:1,max,value:want[key]});n.onchange=()=>{const v=Math.min(max,Math.max(1,Math.round(+n.value)||want[key]));n.value=want[key]=v;saveWant();key==='range'?search():sift()};return el('label',{},t,n)}
+      parts.push(el('div',{},mini(runesOf(hot.planet))),el('p',{id:'hotHere',className:'empty'}),
+        el('section',{className:'ask'},el('h3',{textContent:'要找的'}),chips('种类，可多选',kinds,'kind'),chips('等级，可多选，不选就是不限',grades,'grade')),
+        el('section',{className:'ask'},el('h3',{textContent:'附近还要有'}),chips('种类，可多选，选中的每一种都要有；不选就不要求',kinds,'by'),chips('等级，可多选，不选就是不限',grades,'byGrade'),num('gap','相距不超过（u）',20000)),
+        el('section',{className:'ask'},num('range',`搜索范围，以${away?'中心坐标':'你'}为中心（u），最多 ${FAR.toLocaleString('en-US')}${away?'；没填中心坐标时固定用最大范围':''}`,FAR),...away?[]:[el('button',{id:'hotGo',className:'go',textContent:'以当前位置重新搜索',onclick:search})]))
+    }
+    m.replaceChildren(...parts,el('p',{id:'hotSay',className:'empty',role:'status'}),el('div',{id:'hotList'}))
+    if(hot&&spots)return sift()
   }
-  $('hotHere').textContent=`这颗行星有：${kindsHere().filter(k=>k!==POWER).map(kindName).join('、')}。你的坐标 ${where(hot.pos)}`
-  ;[...$('hotList').children].forEach((b,k)=>{b.querySelector('.far').textContent=far(arc(hot.pos,hits[k].p));b.querySelector('.turn').textContent=turnText(turn(hits[k].p))})
+  if(!hot){$('hotSay').textContent=hotNote||(away?'':'正在读取当前行星');return}
+  $('hotHere').textContent=`${away?`${hot.name}（游戏生成的原名）`:'这颗行星'}有：${kindsHere().filter(k=>k!==POWER).map(kindName).join('、')}。${away?'':`你的坐标 ${where(hot.pos)}`}`
+  ;[...$('hotList').children].forEach((b,k)=>{b.querySelector('.far').textContent=away&&!center()?'':far(arc(hot.pos,hits[k].p));b.querySelector('.turn').textContent=away?center()?'离中心':'':turnText(turn(hits[k].p))})
 }
 function drawGuide(){
   const side=$('side')
-  if(!goal||!hot){side.replaceChildren(el('p',{textContent:'点一处结果，这里会实时指路。只读取游戏数据，不改动存档。'}));return}
-  if(!$('goalFar')||side.goal!==goal){
-    side.goal=goal
-    side.replaceChildren(el('h3',{textContent:spotName(goal)}),el('div',{id:'arrow',textContent:'↑',ariaHidden:'true'}),el('p',{id:'goalFar'}),el('p',{id:'goalTurn'}),
+  if(!goal||!hot){side.replaceChildren(el('p',{textContent:away?'输入符文查一颗星球，再点一处结果看坐标。只读取游戏数据，不改动存档。':'点一处结果，这里会实时指路。只读取游戏数据，不改动存档。'}));side.goal=null;return}
+  if(!$('goalHere')||side.goal!==goal||side.away!==away){
+    side.goal=goal;side.away=away
+    side.replaceChildren(el('h3',{textContent:spotName(goal)}),...away?[el('p',{textContent:`在 ${hot.name}，用传送门过去：`}),mini(runesOf(hot.planet))]:[el('div',{id:'arrow',textContent:'↑',ariaHidden:'true'}),el('p',{id:'goalFar'}),el('p',{id:'goalTurn'})],
       el('p',{textContent:`目标坐标 ${where(goal.p)}`}),el('p',{id:'goalHere'}),
-      ...goal.pals.length?[el('h2',{textContent:'它附近的热点'}),...goal.pals.slice(0,8).map(o=>el('button',{textContent:`${spotName(o)}，相距 ${far(o.d)}`,title:'改为给这一处指路',onclick(){goal={...o,pals:[]};drawGuide()}}))]:[])
+      ...goal.pals.length?[el('h2',{textContent:'它附近的热点'}),...goal.pals.slice(0,8).map(o=>el('button',{textContent:`${spotName(o)}，相距 ${far(o.d)}`,title:away?'改为看这一处':'改为给这一处指路',onclick(){goal={...o,pals:[]};drawGuide()}}))]:[])
   }
+  if(away){$('goalHere').textContent='到了这颗星球，这里会自动开始指路，请保持这一页开着。';return}
   const d=arc(hot.pos,goal.p),a=turn(goal.p)
   $('arrow').style.transform=`rotate(${a}deg)`;$('goalFar').textContent=far(d)
   $('goalTurn').textContent=d<Math.max(60,goal.size/2)?'已经在热点范围内，用分析面甲的勘测模式找最高点':turnText(a)

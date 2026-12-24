@@ -46,6 +46,7 @@ The panel follows the game's own inventory screen, using the game's own checks:
 - Repair: damaged technology, damaged slots and slots blocked by broken parts, one at a time or the whole inventory, at no material cost.
 - Currencies: Units, Nanites and Quicksilver, each from 0 to 4,294,967,295. Changes do not count towards "total earned" statistics.
 - Hotspot finder: lists the mineral, gas and electromagnetic hotspots around you on the current planet. Pick several kinds and classes at once, and optionally require other hotspots within a given distance, e.g. "S-class Activated Indium with a power hotspot within 1000 u". Click a result for live distance, direction and coordinates (the same coordinates the Analysis Visor shows). Hotspots come from the game's own functions; this is read-only and never touches your save. Search radius is up to 60,000 u.
+- Look up other planets by portal glyphs: on the hotspot page, switch to "用符文指定星球" and click the 12 portal glyphs, or paste the 12-digit code (0–9, A–F), to see that planet's resources and hotspots without travelling there. It only covers the galaxy you are currently in. You can also give centre coordinates; without them the search covers 60,000 u around 0, 0, not the whole planet. The planet name shown is the one the game generates, not a player's rename. Once you arrive, live guidance to the selected hotspot starts by itself.
 - Lock amount: lock an item and its stack is filled to the maximum and topped up again whenever it goes down, even if it is used up, sold, discarded or moved away (the original slot is refilled). Empty slots and technology cannot be locked. A lock is released automatically if the slot gets a different item, if the item is gone from its slot after loading or dying, or when you return to the save selection screen. Locks are not kept across game restarts.
 - Packaged technology: technology dismantled from your gear into an item shows its original name, marked as removed ("已拆下"), and can be locked, removed or replaced.
 - Charge: only technology the game treats as chargeable shows a percentage and a "fill" button.
@@ -72,13 +73,14 @@ Log: `~/Library/Logs/nms-live-editor.log`.
 
 ## Credits and acknowledgements
 
-- [NMSE](https://github.com/vectorcmdr/NMSE) by vectorcmdr (AGPL-3.0): `web/items.json` is generated from its item data and Chinese translations (see `tools/build_items.py`). This is the only third-party content used directly, and the reason this project is licensed under AGPL-3.0.
+- [NMSE](https://github.com/vectorcmdr/NMSE) by vectorcmdr (AGPL-3.0): `web/items.json` is generated from its item data and Chinese translations (see `tools/build_items.py`). This is also why this project is licensed under AGPL-3.0.
+- NMS Glyphs Mono font by Stephan van der Feest (Ghuyajil), obtained through NMSE and released into the public domain: the outlines of the 16 portal glyphs in the panel come from it.
 - [project-astro](https://github.com/dantnad/project-astro) by dantnad (MIT): its way of loading a module at game launch served as a reference. No code was copied.
 - [NMS.py](https://github.com/monkeyman192/NMS.py) by monkeyman192 (MIT): its documented game data structures served as a reference, each re-checked against the macOS build. No code was copied.
 
 Thanks to the authors of these projects and to the whole No Man's Sky modding community.
 
-No Man's Sky and the in-game item names and text are the property of Hello Games.
+No Man's Sky and the in-game item names, text and portal glyph designs are the property of Hello Games.
 
 ## License
 
