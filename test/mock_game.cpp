@@ -111,7 +111,7 @@ struct StatName { int id; const char *name; };
 extern __attribute__((visibility("default"))) StatName kpacStatsTypeNameList[209]; StatName kpacStatsTypeNameList[209] = {{11, "S_DAMAGE"}, {12, "S_HEAT"}, {13, "S_RANGE"}};
 __attribute__((visibility("default"), used)) char gLang[8] __asm__("__ZZN18cTkLanguageManager11GetInstanceEvE16gLanguageManager");
 struct cTkLanguageManagerBase { X const char *Translate(char const *, char const *) const; };
-const char *cTkLanguageManagerBase::Translate(char const *s, char const *) const { return reinterpret_cast<const char *>(this) != gLang ? "翻译对象不对" : !strcmp(s, "S_DAMAGE") ? "伤害" : !strcmp(s, "S_HEAT") ? "散热" : "范围"; }
+const char *cTkLanguageManagerBase::Translate(char const *s, char const *) const { return reinterpret_cast<const char *>(this) != gLang ? "翻译对象不对" : !strncmp(s, "RUINED", 6) ? (s[strlen(s) - 1] <= (strstr(s, "LUSH") || strstr(s, "HOT") || strstr(s, "DUST") ? '4' : '3') ? "遗迹" : s) : !strcmp(s, "S_DAMAGE") ? "伤害" : !strcmp(s, "S_HEAT") ? "散热" : "范围"; }
 struct cTkCurveFunction { X static float Calculate(float, eCurve); };
 float cTkCurveFunction::Calculate(float x, eCurve c) { return c == 1 ? x * x : c == 2 ? 1 - (1 - x) * (1 - x) : x; }
 __attribute__((visibility("default"), used)) char gGcPlayerGlobals[0x2000];
@@ -258,7 +258,8 @@ struct cGcPlanetGenerator {
     X void GenerateQueryInfo(PlanetGenerationQuery &, cGcPlanetGenerationInputData const &, unsigned long, bool); X void ReseedTo(cGcPlanetData &, eGenerationSeed);
     X void GenerateBasics(cGcPlanetData &, int, unsigned long const &, bool); X void GenerateWeather(cGcPlanetData &, int, unsigned long); X void GenerateScreenFilter(cGcPlanetData &, unsigned long);
     X void GenerateSubstances(cGcPlanetData &, unsigned long); X void GenerateTerrainSetting(cGcPlanetData &); X void GenerateTerrain(cGcPlanetData &); X void GenerateColourPalettes(cGcPlanetData &);
-    X void GenerateSky(cGcPlanetData &); X void GenerateWater(cGcPlanetData &, bool); X cTkVector3 DeriveWaterColour(int); };
+    X void GenerateSky(cGcPlanetData &); X void GenerateWater(cGcPlanetData &, bool); X cTkVector3 DeriveWaterColour(int); X void GenerateInfo(cGcPlanetData &);
+    char raw[0xC10]; };
 struct cGcWonderUtils {
     X static void GenerateSystemDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &);
     X static void GenerateSystemAndPlanetDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &, int &, cGcPlanetGenerationWonderQuery &); };
@@ -280,7 +281,9 @@ static cGcPlanetData *kNow; static int kStep = -1;
 static struct { void *list; int n; char gap[4]; } kSkies[19]; static char kSkyRows[3][0xE0];
 static unsigned long worldOf(cGcPlanetData &d, int step) { if (kNow != &d || kStep != step) abort(); return d.at<unsigned long>(0x3220) / 3; }
 #define STEP(n) if (reinterpret_cast<char *>(this) == kSys + 0x522B30) abort(); unsigned long me = worldOf(d, n)
-void cGcPlanetGenerator::ReseedTo(cGcPlanetData &d, eGenerationSeed n) { if (!d.raw[0x3228]) abort(); kNow = &d; kStep = n; }
+void cGcPlanetGenerator::ReseedTo(cGcPlanetData &d, eGenerationSeed n) { if (!d.raw[0x3228]) abort(); kNow = &d; kStep = n;
+    unsigned long me = d.at<unsigned long>(0x3220) / 3; *reinterpret_cast<unsigned *>(raw + 0xBA4) = mix(me, 30 + n), *reinterpret_cast<unsigned *>(raw + 0xBA8) = mix(me, 60 + n); }
+void cGcPlanetGenerator::GenerateInfo(cGcPlanetData &) { abort(); }
 void cGcPlanetGenerator::GenerateBasics(cGcPlanetData &d, int, unsigned long const &ua, bool) { STEP(0); if (ua != me) abort(); d.at<int>(0x34CC + 0x18) = 9; d.at<int>(0x34CC + 0x30) = mix(me, 5) % 4; }
 void cGcPlanetGenerator::GenerateWeather(cGcPlanetData &d, int, unsigned long) { STEP(12); d.at<int>(0x1E48) = mix(me, 6) % 4; d.at<int>(0x1E40) = mix(me, 7) % 4; }
 void cGcPlanetGenerator::GenerateScreenFilter(cGcPlanetData &d, unsigned long) { STEP(12); d.at<int>(0x1E44) = mix(me, 8) % 84; }

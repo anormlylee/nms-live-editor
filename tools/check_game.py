@@ -8,7 +8,7 @@ text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
 far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPointerCreate|AttributesData11SetDefaults|WonderUtils|PlanetGenerator17GenerateQueryInfo", n)}   # 按符文查别的星球用的，对不上只停用这一项
-seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour)", n)}   # 找行星用的，对不上只停用这一项
+seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour|12GenerateInfo)", n)}   # 找行星用的，对不上只停用这一项
 names -= text | chat | hot | far | seek
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory() as t:
                               (G + "15GenerateWeatherER13cGcPlanetDataim", 0x504, (st(8, 20, 0x1E40), st(10, 20, 0x1E48))),
                               (G + "11GenerateSkyER13cGcPlanetData", 0x178, (st(15, 1, 0x1E34), 0xF9400000 | 0x518 // 8 << 10 | 8)),
                               (G + "13GenerateWaterER13cGcPlanetDatab", 0x2D0, (st(16, 19, 0x351C),)),
-                              (G + "8ReseedToER13cGcPlanetData15eGenerationSeed", 0xD0, (0xB9400000 | 0x3220 // 4 << 10 | 1 << 5 | 10,)),
+                              (G + "8ReseedToER13cGcPlanetData15eGenerationSeed", 0xD0, (0xB9400000 | 0x3220 // 4 << 10 | 1 << 5 | 10, st(8, 0, 0xBA4))),
+                              (G + "12GenerateInfoER13cGcPlanetData", 0x808, (0x91000000 | 0xBA4 << 10 | 19 << 5 | 2,)),
                               ("_ZN27cGcGalaxyAttributeGenerator13ClassifyVoxelERK26cGcGalacticVoxelCoordinateR28cGcGalaxyVoxelAttributesData", 0x250, (0xFD000000 | 0x78 // 8 << 10 | 19 << 5,))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); slost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()

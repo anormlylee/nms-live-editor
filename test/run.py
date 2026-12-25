@@ -290,7 +290,9 @@ try:
         r = call({"start": 1, **q}); end = time.time() + wait; got = r.get("list", [])
         while r["ok"] and r["on"] and len(got) < enough and time.time() < end: time.sleep(.03); r = call({"since": len(got), "id": r["id"]}, "GET"); got += r["list"]
         return r, got
-    KEYS = ["star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"]
+    KEYS = ["star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam", "title"]
+    def title(me, biome, sub):   # 遗迹星球的类型名：第 21 步随机数等概率抽一个
+        return biome * 16 + (((mix(me, 51) * 0x5A76F899 + mix(me, 81)) & 0xFFFFFFFF) * [4, 3, 4, 3, 3, 4][biome] >> 32) if sub == 3 and biome < 6 else -1
     def truth(v, n):   # 某星区第 n 号星系的四颗行星，颜色除外
         star = 4 if n >= 0x3E9 else (n * 7 + (v & 0xFF)) % 4
         for i in range(1, 5):
@@ -312,6 +314,13 @@ try:
     while r["on"] and len(near) < 120: time.sleep(.03); r = call({"id": r["id"], "since": len(got)}, "GET"); got += r["list"]; near = [g for g in got if g[1] == 400]
     def around(g): v = int(g[0], 16) & 0xFFFFFFFF; return v >> 24, v >> 12 & 0xFFF, v & 0xFFF
     ok("找行星：先看紧挨着的六个星区，接着找时不重复不遗漏", {around(g) for g in near} == {(1, 0x804, 0xD0E), (3, 0x804, 0xD0E), (2, 0x803, 0xD0E), (2, 0x805, 0xD0E), (2, 0x804, 0xD0D), (2, 0x804, 0xD0F)} and len({g[0] for g in got}) == len(got) and len(near) == 120, ({around(g) for g in near}, len(near)))
+    old = [w for w in here if w[1][2] % 32 == 3 and w[1][1] < 6]; every = {title(w[0], w[1][1], 3) for w in old}
+    r, got = seek({"land": "3,35,67,99,131,163"}, 100); mine = {int(g[0], 16): g[3][17] for g in got}
+    ok("找行星：遗迹星球都算出类型名", got and all(v == title(m, *divmod(g[3][2], 32)) >= 0 for (m, v), g in zip(mine.items(), got)) and len({v for v in mine.values()}) > 12, list(mine.items())[:3])
+    for q in ("3", "0,1,2", "18,33,82"):
+        pick = set(map(int, q.split(","))); need = [w[0] for w in old if title(w[0], w[1][1], 3) in pick]
+        r, got = seek({"title": q}, len(need) + 1); ok(f"找行星：按类型名筛不漏不多 {q}", need and [int(g[0], 16) for g in got if g[1] == 0] == need[:100] and all(g[3][17] in pick and g[3][2] % 32 == 3 for g in got) and "title" in r["fit"], (len(need), len(got), r))
+    ok("找行星：不是遗迹的星球没有类型名", all(g[3][17] == -1 for g in seek({"land": "1,2,4"}, 20)[1]))
     r, got = seek({"star": "0", "sea": "0", "sky": "2,3,5,7"}, 30)
     ok("找行星：颜色按色系筛，没有水的不算有水色", got and all(g[3][12] == 0 and g[3][7] == 1 and g[4][1] == 0xCC0000 and g[3][11] in (2, 3, 5, 7) for g in got), got[:2])
     foam = lambda g: mix(int(g[0], 16), 13) % 4 if g[3][7] else 0

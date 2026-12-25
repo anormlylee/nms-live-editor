@@ -288,6 +288,8 @@ const LAND=[['标准',[1,0,1,2,3,4,5,6,12,13,14,15]],['高品质',[2,0,4,5]],['�
   ['珊瑚',[21,2],[23,5,14],[20,14]],['水晶',[22,3],[21,14]],['冰柱',[20,4]],['蜂巢',[20,5]],['毒卵',[21,1],[22,1]],['触手',[23,1],[19,0]],['虫害',[24,0,1,2,3,4,5]],['岩石地',[21,4,5]],['苔藓怪石',[22,0],[23,0]],['覆雪怪石',[22,4,14],[20,6],[21,6],[27,14]],['覆沙怪石',[22,5]],
   ['巨树',[15,0,8,9,10]],['巨型水草',[17,3],[14,8,9,10]],['巨型岩石',[17,4,5,6,8,9,10]],['巨型圆环',[16,8,9,10]],['巨型尖柱',[18,2,8,9,10]],['巨型毒菌',[19,1,8,9,10]],
   ['金属结构',[3,7]],['光束石',[4,7]],['六边形',[5,7]],['方块',[6,7]],['气泡',[7,0,7]],['碎片',[8,7]],['等高线',[9,7]],['贝壳',[10,7]],['骨刺',[11,7]],['线框',[12,7]],['水培花园',[13,7]]]
+// 游戏里显示的星球类型。遗迹星球的物件都一样，名字由游戏随机抽；数值是“生态 × 16 + 第几个”，重名的合成一项
+const TITLE=[['被遗弃的乐土','植被茂密星球','杂草丛生的遗物','圣物盒'],['废弃星球','惨白废墟','腐朽废墟'],['废墟星球','焦黑遗物','被火焰吞噬','废弃熔炉'],['废墟星球','彻底腐朽','变异遗物'],['废弃星球','冰冷废墟','冰冻遗物'],['废弃星球','废墟星球','废墟沙尘暴','废弃沙漠']]
 // 顺序与模块给出的数值一致。每个选项是 [对应的数值, 名字, 色块]
 const SEEK=[
   ['star','恒星颜色',[[[0],'黄','#f5d565'],[[1],'绿','#6fd08c'],[[2],'蓝','#6ba6ff'],[[3],'红','#ef6a5a'],[[4],'紫','#a773f0']]],
@@ -302,7 +304,8 @@ const SEEK=[
   ['rainbow','彩虹',list('一直有','偶尔','风暴时','没有')],
   ['filter','画面滤镜',named({0:'默认',2:'冰冻',4:'有毒',6:'辐射',8:'灼热',9:'灼热风暴',10:'贫瘠',12:'怪异一',13:'怪异二',14:'怪异三',15:'怪异四',16:'怪异五',17:'怪异六',18:'怪异七',19:'怪异八',20:'复古',27:'绿色',42:'鲜艳',43:'鲜艳明亮',44:'鲜艳暖色',45:'复古明亮',51:'秋色',57:'局部彩色二',58:'局部彩色三',59:'负片',60:'浓褐色',61:'过度曝光',62:'强烈双色',63:'双色',64:'浓烈',65:'品红',66:'紫罗兰',67:'青色',68:'绿调',69:'琥珀调',70:'红色',71:'色相偏移一',72:'色相偏移二',73:'色相偏移三',74:'色相偏移四',75:'暖色条纹',76:'复古封面一',77:'复古封面二',78:'复古封面三',79:'复古封面四',80:'复古封面五',81:'复古封面六',82:'复古封面七',83:'腐化哨兵'})],
   ['sky','天空',TINT],['sea','水面',TINT],['grass','草',TINT],['leaf','树叶',TINT],['sand','沙地',TINT],
-  ['foam','海岸（岸边浪花发光）',[[[1],'常亮'],[[2],'脉动'],[[3],'只在夜里'],[[0],'不发光']]]]
+  ['foam','海岸（岸边浪花发光）',[[[1],'常亮'],[[2],'脉动'],[[3],'只在夜里'],[[0],'不发光']]],
+  ['title','类型名（遗迹星球才有）',Object.entries(TITLE.reduce((o,row,b)=>(row.forEach((t,n)=>(o[t]??=[]).push(b*16+n)),o),{})).map(([t,v])=>[v,t])]]
 const ROW=Object.fromEntries(SEEK.map(([k,t,o],n)=>[k,{n,t,o}])),said=(k,v)=>ROW[k].o.find(o=>o[0].includes(v))?.[1]||`其他（${v}）`
 let look={away:false,from:'',enough:10},seek=null,seekHits=[],seekGoal=null,seekBusy=false,seekSay='',seekAt=0,seekJump=false,pace=null
 try{look={...look,...JSON.parse(localStorage.seek||'{}')}}catch{}
@@ -329,15 +332,18 @@ function startSeek(){
   if(contrary())return
   const q={enough:look.enough,...look.away?{from:look.from}:{}};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
   if(q.land){q.land=lands().join();delete q.biome}   // 地貌的数值里已经带着生态
+  if(q.title){q.title=titles().join();delete q.biome;delete q.land}   // 类型名已经包含生态和遗迹地貌
   seekJump=true;askSeek({...q,start:1},'POST')
 }
 // 选中的地貌里，生态也对得上的那些
 const lands=()=>(look.land||[]).filter(n=>!look.biome?.length||look.biome.includes(n>>5))
+// 选中的类型名里，生态和地貌也对得上的那些
+const titles=()=>(look.title||[]).filter(n=>(!look.biome?.length||look.biome.includes(n>>4))&&(!look.land?.length||look.land.includes((n>>4)*32+3)))
 function seekChips([key,label,opts]){
   return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...opts.map(([v,t,c])=>{
     const b=el('button',{onclick(){const now=look[key]||[];look[key]=now.includes(v[0])?now.filter(n=>!v.includes(n)):[...now,...v];b.setAttribute('aria-pressed',look[key].includes(v[0]));saveLook();chosen()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t)
     b.setAttribute('aria-pressed',!!look[key]?.includes(v[0]))
-    if(key==='land'){b.on=v.map(n=>n>>5);b.title='出现在：'+[...new Set(b.on)].map(n=>said('biome',n)).join('、')}
+    if(key==='land'||key==='title'){b.on=v.map(n=>n>>(key==='land'?5:4));b.title='出现在：'+[...new Set(b.on)].map(n=>said('biome',n)).join('、')}
     return b}))
 }
 // 只在紫色星系里有的地貌
@@ -346,6 +352,7 @@ const WARP=LAND.flatMap(([t,...at],k)=>ROW.land.o[k][0].filter(n=>t.includes('�
 function contrary(){
   const only=(k,...v)=>look[k]?.length&&(k==='land'?lands():look[k]).every(n=>v.includes(n)),label=k=>`“${ROW[k].t}：${ROW[k].o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}”`
   if(look.land?.length&&!lands().length)return[`${label('land')}不会出现在${label('biome')}里。`,'land']
+  if(look.title?.length&&!titles().length)return[look.land?.length&&!lands().some(n=>n%32===3)?`只有远古遗迹星球才有${label('title')}，与${label('land')}矛盾。`:`${label('title')}不会出现在${label('biome')}里。`,'title']
   if(only('star',4)&&only('land',90))return[`${label('land')}只在普通星系里有。`,'land']
   const purple=['star','biome','size','land'].find(k=>only(k,...{star:[4],biome:[14,15],size:[4],land:WARP}[k])),plain=only('star',0,1,2,3)?'star':only('ring',1)?'ring':''
   if(purple&&plain)return[purple==='star'&&plain==='ring'?'紫色星系里的行星按游戏规则都没有星环。':`${label(purple)}只在紫色星系里有，${plain==='ring'?'而紫色星系里的行星按游戏规则都没有星环':`与${label(plain)}矛盾`}。`,plain]
@@ -383,7 +390,7 @@ function drawSeek(){
     m.replaceChildren(el('h2',{textContent:'找行星'}),
       el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
       el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有，星环则只有别的星系才有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
-      el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','land','size','relief','ring'].map(row)),
+      el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','land','title'].map(row),el('p',{className:'empty',textContent:'类型名就是游戏里星球名字旁显示的类别。所有遗迹星球用的是同一套遗迹，只是名字由游戏随机抽，想要名字也一样才需要选。'}),...['size','relief','ring'].map(row)),
       el('section',{className:'ask'},el('h3',{textContent:'环境'}),...['water','foam','storm','guard','rainbow'].map(row)),
       el('section',{className:'ask'},el('h3',{textContent:'外观'}),...['sky','sea','grass','leaf','sand','filter'].map(row)),
       el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('p',{id:'seekBad',className:'warn',role:'alert',hidden:true}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){pace=null;askSeek({more:1,enough:look.enough},'POST')}}),
@@ -399,7 +406,7 @@ function drawSeek(){
   for(const w of seekHits.slice(box.children.length)){
     const v=w.v,b=el('button',{className:'world',onclick(){seekGoal=w;for(const c of box.children)c.setAttribute('aria-pressed',c===b);drawWorld();$('side').scrollIntoView({block:'nearest'})}},
       el('b',{textContent:w.title}),el('span',{textContent:light(w.far)}),mini(runesOf(w.code)),
-      el('small',{textContent:[said('star',v.star)+'色恒星',said('biome',v.biome),'地貌'+said('land',v.land),v.size===3?'卫星':said('size',v.size)+'行星',v.water?'有水':'没有水',...v.ring?['有星环']:[],'哨兵'+said('guard',v.guard),v.storm?said('storm',v.storm)+'有风暴':'没有风暴',w.kinds.map(name).join('、')].join('，')}))
+      el('small',{textContent:[said('star',v.star)+'色恒星',said('biome',v.biome),'地貌'+said('land',v.land),...v.title>=0?[`类型名“${said('title',v.title)}”`]:[],v.size===3?'卫星':said('size',v.size)+'行星',v.water?'有水':'没有水',...v.ring?['有星环']:[],'哨兵'+said('guard',v.guard),v.storm?said('storm',v.storm)+'有风暴':'没有风暴',w.kinds.map(name).join('、')].join('，')}))
     b.setAttribute('aria-pressed',seekGoal===w);box.append(b)}
   if(seekJump&&box.firstChild){seekJump=false;m.scrollTo({top:box.offsetTop-m.offsetTop-$('seekBar').offsetHeight-10})}
 }
@@ -409,7 +416,7 @@ function drawWorld(){
   side.world=w;side.of='seek'
   if(!w)return side.replaceChildren(el('p',{textContent:'选好条件点“开始找”，会一边找一边列出来，找的时候可以照常玩。点一颗行星看详情。只读取游戏数据，不改动存档。'}))
   const code=runesOf(w.code),dot=(k,n)=>[el('i',{className:'dot',style:'background:'+hue(w.rgb[n])}),said(k,w.v[k])]
-  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['海岸浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
+  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),...w.v.title>=0?[['类型名',said('title',w.v.title)]]:[],['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['海岸浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
   side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),
     el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
     el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),

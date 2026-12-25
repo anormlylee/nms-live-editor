@@ -1384,11 +1384,12 @@ static struct {
     void (*relief)(void *, void *), (*ground)(void *, void *), (*colours)(void *, void *), (*sky)(void *, void *);
     void (*water)(void *, void *, bool);
     V4 (*waterColour)(void *, int);
+    void *title;                                             // 起类型名的函数，只用来核对位置，不调用
 } S;
 static std::string gSeekProblem = "还没检查";   // 非空时只停用找行星
 static const int kGeneratorSize = 0xC10, kPlanetData = 0x3AE0, kPurpleCount = 0x78, kPurpleStart = 0x7C, kStarColour = 0x6A0;
 enum { pRainbow = 0x1E40, pFilter = 0x1E44, pStorm = 0x1E48, pSky = 0x1E34, pTerrainSeed = 0x2AE0, pRings = 0x2020, pSea = 0x3178, pSeed = 0x3220, pContinents = 0x32B4, pBiome = 0x32B8, pSub = 0x32BC,
-       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pFoam = 0x351C, pIndex = 0x353C, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
+       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pFoam = 0x351C, pIndex = 0x353C, gDice = 0xBA4, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
 
 static uint32_t strWord(int reg, int base, int at) { return 0xB9000000 | static_cast<uint32_t>(at / 4) << 10 | base << 5 | reg; }   // str w寄存器, [x基址, #位置]
 static void checkSeek() {
@@ -1412,6 +1413,7 @@ static void checkSeek() {
     get(S.sky, "_ZN18cGcPlanetGenerator11GenerateSkyER13cGcPlanetData");
     get(S.water, "_ZN18cGcPlanetGenerator13GenerateWaterER13cGcPlanetDatab");
     get(S.waterColour, "_ZN18cGcPlanetGenerator17DeriveWaterColourEi");
+    get(S.title, "_ZN18cGcPlanetGenerator12GenerateInfoER13cGcPlanetData");
     gSeekProblem = !lost.empty() ? lost : gFarProblem;
     if (!gSeekProblem.empty() || getenv("NMS_LIVE_MOCK")) return;
     // 各步骤把结果写在行星资料的哪里。没有列出的位置，每次开始找时会拿游戏完整算出的结果核对
@@ -1424,6 +1426,8 @@ static void checkSeek() {
     need(at(S.sky), 0x178, 0xF9400000 | 0x518 / 8 << 10 | 8, "天空颜色表");
     need(at(S.water), 0x2D0, strWord(16, 19, pFoam), "浪花");
     need(at(S.seed), 0xD0, 0xB9400000 | pSeed / 4 << 10 | 1 << 5 | 10, "种子");
+    need(at(S.seed), 0xD0, strWord(8, 0, gDice), "随机数");
+    need(at(S.title), 0x808, 0x91000000 | gDice << 10 | 19 << 5 | 2, "类型名");
     need(at(S.voxel), 0x250, 0xFD000000 | kPurpleCount / 8 << 10 | 19 << 5, "紫色星系");
 }
 
@@ -1489,8 +1493,8 @@ static uint32_t toRGB(const V4 &c, float scale = 1) {   // 直接用游戏里的
 
 using Wants = std::bitset<17 * 32>;
 // LAND 是“生态 × 32 + 地貌编号”：同一个地貌编号在不同生态里是完全不同的东西，要连着生态一起选
-enum Key { STAR, BIOME, LAND, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, FOAM, KEYS };
-static const char *const kKeys[KEYS] = {"star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"};
+enum Key { STAR, BIOME, LAND, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, FOAM, TITLE, KEYS };
+static const char *const kKeys[KEYS] = {"star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam", "title"};
 struct Planet {
     uint64_t code;
     float light;             // 离起点大约多少光年
@@ -1506,6 +1510,7 @@ static struct {
     int id = 0;
     std::string problem, from;
     Wants want[KEYS];
+    int titles[6] = {};      // 六种生态的遗迹星球各有几个类型名
     uint64_t galaxy = 0, systems = 0, planets = 0, polled = 0;
     int x = 0, y = 0, z = 0, shell = 0, step = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
     struct Spot { int16_t x, y, z; float far; };
@@ -1517,6 +1522,24 @@ static struct {
 } gSeek;
 alignas(16) static char gMaker[kGeneratorSize], gPlanet[0x8000];   // 行星生成器的副本：随机数状态各用各的，不影响游戏自己生成
 template <class T> static T &peek(void *base, int at) { return *reinterpret_cast<T *>(static_cast<char *>(base) + at); }
+
+// 遗迹星球（地貌编号 3）在游戏里显示的类型名，如“圣物盒”：每种生态有几个名字，游戏用第 21 步种子的第一个随机数等概率抽一个。
+// 数值是“生态 × 16 + 第几个（从 0 数）”，别的星球为 -1
+static int titleOf(char *g, char *d) {
+    const int biome = peek<int>(d, pBiome), many = biome >= 0 && biome < 6 && peek<int>(d, pSub) == 3 ? gSeek.titles[biome] : 0;
+    if (!many) return -1;
+    S.seed(g, d, 21);
+    const uint32_t dice = peek<uint32_t>(g, gDice) * 0x5A76F899u + peek<uint32_t>(g, gDice + 4);
+    return biome * 16 + static_cast<int>(static_cast<uint64_t>(dice) * many >> 32);
+}
+static int titleCount(const char *kind) {   // 名字在文字表里从 1 开始连续编号；查不到时游戏原样返回传进去的编号
+    int n = 0;
+    for (char key[32]; n < 16; n++) {
+        snprintf(key, sizeof key, "%s%d", kind, n + 1);
+        if (G.translate(G.language, key, nullptr) == key) break;
+    }
+    return n;
+}
 
 // 算一颗行星，不符合条件就尽早放弃。full 为真时全部算完
 static bool study(uint64_t code, char *in, Planet &p, bool full) {
@@ -1542,6 +1565,7 @@ static bool study(uint64_t code, char *in, Planet &p, bool full) {
     S.seed(g, d, 0);
     S.basics(g, d, peek<int>(in, 0x44), &code, false);
     if (!pass(BIOME, peek<int>(d, pBiome)) || !pass(LAND, peek<int>(d, pBiome) * 32 + peek<int>(d, pSub)) || !pass(GUARD, peek<int>(d, pGuard + 0x18 * 2))) return false;
+    if (!pass(TITLE, titleOf(g, d))) return false;
     S.seed(g, d, 12);
     S.weather(g, d, peek<int>(in, 0x44), code);
     S.filter(g, d, code);
@@ -1741,6 +1765,8 @@ static std::string seekSet(const Args &a) {
     if (last < 1 || !F.valid(base | static_cast<uint64_t>(last) << 40 | 1ull << 52, &fixed, true, true) || F.valid(base | static_cast<uint64_t>(last + 1) << 40 | 1ull << 52, &fixed, true, true)) return fail("起点星区的星系数量对不上，已停止");
     s = {.id = s.id};
     std::copy(want, want + KEYS, s.want);
+    static const char *const kinds[6] = {"RUINEDLUSH", "RUINEDTOX", "RUINEDHOT", "RUINEDRAD", "RUINEDCOLD", "RUINEDDUST"};
+    for (int k = 0; k < 6; k++) s.titles[k] = titleCount(kinds[k]);
     s.id++, s.on = true, s.step = s.limit = step, s.last = -1;
     s.galaxy = code >> 32 & 0xFF;
     s.x = static_cast<int32_t>(voxel << 20) >> 20, s.z = static_cast<int32_t>(voxel << 8) >> 20, s.y = static_cast<int8_t>(voxel >> 24);
