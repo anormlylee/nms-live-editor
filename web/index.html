@@ -57,6 +57,11 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .pad{display:grid;grid-template-columns:repeat(8,minmax(0,56px));gap:6px;width:100%}.pad button{padding:7px}.ask .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ask input.wide{width:13em}
 .mini{display:inline-flex;gap:3px;vertical-align:middle;color:var(--text)}.mini .rune{width:20px}aside .mini{flex-wrap:wrap}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
+.fold{width:100%}.fold summary{cursor:pointer;color:var(--dim);font-size:13px}.fold[open] summary{margin-bottom:10px}.fold>div{display:flex;flex-direction:column;gap:10px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #fff4;vertical-align:-1px;margin-right:6px}
+#seekBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#seekBar p{margin:0;max-width:none}
+#seekList{display:flex;flex-direction:column;gap:4px;margin-top:10px}.world{display:flex;flex-wrap:wrap;gap:2px 14px;text-align:left;background:var(--pane)}.world b{font-weight:600}.world .mini{margin-left:auto}.world small{flex-basis:100%;color:var(--dim)}.world[aria-pressed=true]{border-color:var(--hot)}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0}.facts dt{color:var(--dim)}.facts dd{margin:0}
 </style>
 </head>
 <body>
@@ -88,7 +93,7 @@ function tree(){
   return[{id:'inventory',name:'物品&技术栏',kids:[...of('suit').map(leaf),...dir('ships','飞船',of('ship').map(leaf)),...dir('tools','多用途工具',of('tool').map(leaf)),
       ...dir('vehicles','载具',of('vehicle').map(g=>({...leaf(g),now:false}))),
       ...dir('freighters','货船',[...body.length?[{key:'freighter',name:'本体',stores:body}]:[],...boxes.length?[{key:'boxes',name:'贮藏箱',stores:boxes}]:[]])]},
-    ...state.money?[{key:'money',name:'货币'}]:[],{key:'hot',name:'找热点'}]
+    ...state.money?[{key:'money',name:'货币'}]:[],{key:'seek',name:'找行星'},{key:'hot',name:'找热点'}]
 }
 const pages=(t=tree())=>t.flatMap(n=>n.kids?pages(n.kids):[n])
 let shut=new Set;try{shut=new Set(JSON.parse(localStorage.shut||'[]'))}catch{}   // 收起的目录，刷新后仍记得
@@ -99,7 +104,7 @@ function drawNav(){
   navWas=sig;const focus=document.activeElement?.dataset?.nav
   const has=n=>n.key===group||!!n.kids?.some(has)
   const row=(n,d)=>{const id=n.key||n.id,open=!shut.has(id)
-    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot()}}},el('span',{textContent:n.name}))
+    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot();if(id==='seek')pollSeek(true)}}},el('span',{textContent:n.name}))
     b.dataset.nav=id;b.style.paddingLeft=8+d*14+'px'
     if(n.now&&/^(ship|tool)/.test(id))b.append(el('small',{textContent:'当前'}))
     if(!n.kids){b.className='leaf';if(id===group)b.setAttribute('aria-current','page');return el('li',{},b)}
@@ -215,20 +220,27 @@ function chips(label,list,key){
     const b=el('button',{textContent:t,onclick(){want[key]=want[key].includes(v)?want[key].filter(k=>k!==v):[...want[key],v];b.setAttribute('aria-pressed',want[key].includes(v));saveWant();sift()}})
     b.setAttribute('aria-pressed',want[key].includes(v));return b}))
 }
-// 选星球：脚下的，或者用传送门的 12 个符文指定。点符文、直接敲 0-9 A-F、粘贴代码都行
+// 输入 12 个符文：点符文、直接敲 0-9 A-F、粘贴代码都行。change 返回真表示整页重画过，要把焦点放回原来的位置
+function runeKeys(get,change,enter){
+  const row=el('div',{className:'runes'}),code=el('input',{className:'wide',maxLength:40,value:get(),placeholder:'20BE02804D0E',spellcheck:false,autocomplete:'off'})
+  const show=()=>{const v=get();row.replaceChildren(...Array.from({length:12},(_,k)=>el('span',{className:k===v.length?'next':'',title:v[k]?RUNES[parseInt(v[k],16)]:'',innerHTML:v[k]?rune(v[k]):''})));row.setAttribute('role','img');row.ariaLabel=`已输入 ${v.length} 个符文：${[...v].map(c=>RUNES[parseInt(c,16)]).join('、')||'无'}`}
+  const set=v=>{v=v.toUpperCase().replace(/[^0-9A-F]/g,'').slice(0,12)
+    if(v!==get()){const m=$('main'),all='.ask button,.ask input',k=[...m.querySelectorAll(all)].indexOf(document.activeElement);if(change(v)){m.querySelectorAll(all)[k]?.focus();return}}
+    code.value=v;show()}
+  code.oninput=()=>set(code.value);code.onkeydown=e=>{if(e.key==='Enter')enter()}
+  show()
+  return[row,el('div',{className:'pad',role:'group',ariaLabel:'符文键盘'},...RUNES.map((n,k)=>el('button',{title:`${n}（${k.toString(16).toUpperCase()}）`,ariaLabel:n,innerHTML:rune(k.toString(16).toUpperCase()),onclick(){if(get().length<12)set(get()+k.toString(16))}}))),
+    el('div',{className:'line'},el('button',{textContent:'退一个',onclick(){set(get().slice(0,-1))}}),el('button',{textContent:'清空',onclick(){set('')}}),el('label',{},'或输入代码',code))]
+}
+// 选星球：脚下的，或者用传送门的 12 个符文指定
 function placePicker(){
   const pick=el('div',{className:'pick2',role:'group',ariaLabel:'查哪颗星球'},...[[false,'我脚下的星球'],[true,'用符文指定星球']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){travel(v)}});b.setAttribute('aria-pressed',away===v);return b}))
   if(!away)return el('section',{className:'ask'},pick)
-  const row=el('div',{className:'runes'}),code=el('input',{className:'wide',maxLength:40,value:want.runes,placeholder:'20BE02804D0E',spellcheck:false,autocomplete:'off'}),at=el('input',{className:'wide',value:want.at,placeholder:'+0.24, -86.97',autocomplete:'off'})
-  const show=()=>{row.replaceChildren(...Array.from({length:12},(_,k)=>el('span',{className:k===want.runes.length?'next':'',title:want.runes[k]?RUNES[parseInt(want.runes[k],16)]:'',innerHTML:want.runes[k]?rune(want.runes[k]):''})));row.setAttribute('role','img');row.ariaLabel=`已输入 ${want.runes.length} 个符文：${[...want.runes].map(c=>RUNES[parseInt(c,16)]).join('、')||'无'}`}
-  const set=v=>{v=v.toUpperCase().replace(/[^0-9A-F]/g,'').slice(0,12);if(v!==want.runes){want.runes=v;saveWant();hotNote='';if(hot){const m=$('main'),all='.ask button,.ask input',k=[...m.querySelectorAll(all)].indexOf(document.activeElement);hot=spots=goal=null;hits=[];drawHot();drawGuide();m.querySelectorAll(all)[k]?.focus();return}}code.value=v;show();if($('hotSay'))drawHot()}
-  code.oninput=()=>set(code.value);at.onchange=()=>{want.at=at.value;saveWant()}
-  code.onkeydown=at.onkeydown=e=>{if(e.key==='Enter'){want.at=at.value;saveWant();search()}}
-  const pad=el('div',{className:'pad',role:'group',ariaLabel:'符文键盘'},...RUNES.map((n,k)=>el('button',{title:`${n}（${k.toString(16).toUpperCase()}）`,ariaLabel:n,innerHTML:rune(k.toString(16).toUpperCase()),onclick(){if(want.runes.length<12)set(want.runes+k.toString(16))}})))
-  show()
-  return el('section',{className:'ask'},pick,row,pad,
-    el('div',{className:'line'},el('button',{textContent:'退一个',onclick(){set(want.runes.slice(0,-1))}}),el('button',{textContent:'清空',onclick(){set('')}}),el('label',{},'或输入代码',code)),
-    el('label',{},'搜索中心的坐标，可不填',at),el('button',{id:'hotGo',className:'go',textContent:'查这颗星球',onclick(){want.at=at.value;saveWant();search()}}),
+  const at=el('input',{className:'wide',value:want.at,placeholder:'+0.24, -86.97',autocomplete:'off'}),go=()=>{want.at=at.value;saveWant();search()}
+  const keys=runeKeys(()=>want.runes,v=>{want.runes=v;saveWant();hotNote='';if(hot){hot=spots=goal=null;hits=[];drawHot();drawGuide();return true}if($('hotSay'))drawHot()},go)
+  at.onchange=()=>{want.at=at.value;saveWant()};at.onkeydown=e=>{if(e.key==='Enter')go()}
+  return el('section',{className:'ask'},pick,...keys,
+    el('label',{},'搜索中心的坐标，可不填',at),el('button',{id:'hotGo',className:'go',textContent:'查这颗星球',onclick:go}),
     el('p',{className:'empty',textContent:'符文按你现在所在的银河查找。中心坐标可以填传送门或别人基地的位置；到了那颗星球后，选中的结果会自动开始指路。'}))
 }
 function drawHot(){
@@ -266,7 +278,97 @@ function drawGuide(){
   $('goalTurn').textContent=d<Math.max(60,goal.size/2)?'已经在热点范围内，用分析面甲的勘测模式找最高点':turnText(a)
   $('goalHere').textContent=`你的坐标 ${where(hot.pos)}`
 }
+// 找行星：模块在游戏里由近到远现算，网页只负责选条件、看进度和列结果
+const TINT=[['红','#c0392b'],['橙','#e67e22'],['棕','#8a5a34'],['黄','#e3c33a'],['黄绿','#8f9a3a'],['绿','#3f9b4f'],['青','#3fb0a8'],['蓝','#3d74c9'],['紫','#7d4bc2'],['粉','#d673a8'],['黑','#0a0a0a'],['灰','#8b8f92']].map(([t,c],k)=>[[k],t,c])
+const list=(...t)=>t.map((v,k)=>[[k],v]),named=o=>Object.entries(o).map(([k,t])=>[[+k],t])
+// 顺序与模块给出的数值一致。每个选项是 [对应的数值, 名字, 色块]
+const SEEK=[
+  ['star','恒星颜色',[[[0],'黄','#f5d565'],[[1],'绿','#6fd08c'],[[2],'蓝','#6ba6ff'],[[3],'红','#ef6a5a'],[[4],'紫','#a773f0']]],
+  ['biome','生态',named({0:'繁茂',1:'有毒',2:'灼热',3:'辐射',4:'冰冻',5:'贫瘠',6:'死寂',7:'怪异',8:'单色红',9:'单色绿',10:'单色蓝',12:'沼泽',13:'熔岩',14:'水世界',15:'气态巨行星'})],
+  ['sub','地貌类型',named({1:'标准',2:'高品质',3:'奇特结构',4:'光束',5:'六边形',6:'方块',7:'气泡',8:'碎片',9:'等高线',10:'贝壳',11:'骨刺',12:'线框',13:'水培花园',14:'巨型植物',15:'巨型丛林',16:'巨型圆环',17:'巨型岩石',18:'巨型焦土',19:'巨型毒菌',20:'变体一',21:'变体二',22:'变体三',23:'变体四',24:'虫害',25:'沼泽',26:'熔岩',27:'新版地貌',28:'重制一',29:'重制二',30:'重制三',31:'重制四'})],
+  ['size','大小',list('大','中','小','卫星','巨型')],
+  ['relief','地形',['空中浮岛','大峡谷','山脉沟壑','巨型拱门','异形','陨石坑','洞穴','高山','莲叶平台','荒漠'].map((t,k)=>[[k,k+11,k+21],t]).concat([[[10],'水世界']])],
+  ['ring','星环',[[[1],'有'],[[0],'没有']]],
+  ['storm','风暴',list('没有','偶尔','频繁','一直')],
+  ['water','水',[[[1],'有'],[[0],'没有']]],
+  ['guard','哨兵',list('稀少','普通','激进','腐化')],
+  ['rainbow','彩虹',list('一直有','偶尔','风暴时','没有')],
+  ['filter','画面滤镜',named({0:'默认',2:'冰冻',4:'有毒',6:'辐射',8:'灼热',9:'灼热风暴',10:'贫瘠',12:'怪异一',13:'怪异二',14:'怪异三',15:'怪异四',16:'怪异五',17:'怪异六',18:'怪异七',19:'怪异八',20:'复古',27:'绿色',42:'鲜艳',43:'鲜艳明亮',44:'鲜艳暖色',45:'复古明亮',51:'秋色',57:'局部彩色一',58:'局部彩色二',59:'局部彩色三',60:'负片',61:'浓褐色',62:'过度曝光',63:'强烈双色',64:'双色',69:'绿调',70:'琥珀调',71:'色相偏移一',72:'色相偏移二',73:'色相偏移三',74:'色相偏移四',75:'暖色条纹',76:'复古封面一',77:'复古封面二',78:'复古封面三',79:'复古封面四',80:'复古封面五',81:'复古封面六',82:'复古封面七',83:'腐化哨兵'})],
+  ['sky','天空',TINT],['sea','水面',TINT],['grass','草',TINT],['leaf','树叶',TINT],['sand','沙地',TINT]]
+const ROW=Object.fromEntries(SEEK.map(([k,t,o],n)=>[k,{n,t,o}])),said=(k,v)=>ROW[k].o.find(o=>o[0].includes(v))?.[1]||`其他（${v}）`
+let look={away:false,from:'',open:[]},seek=null,seekHits=[],seekGoal=null,seekBusy=false,seekSay='',seekAt=0,seekJump=false
+try{look={...look,...JSON.parse(localStorage.seek||'{}')}}catch{}
+const saveLook=()=>{try{localStorage.seek=JSON.stringify(look)}catch{}}
+const hue=c=>'#'+c.toString(16).padStart(6,'0'),light=n=>n<1?'同一星区':`约 ${Math.round(n).toLocaleString('en-US')} 光年`
+const world=([code,far,title,v,rgb,kinds])=>({code,far,title,v:Object.fromEntries(SEEK.map(([k],n)=>[k,v[n]])),rgb,kinds:[...new Set(kinds.filter(Boolean))]})
+async function askSeek(q,method){
+  if(seekBusy)return
+  seekBusy=true;const args=new URLSearchParams({since:seekHits.length,id:seek?.id??-1,...q});let r
+  try{const a=await fetch('/api/seek?'+args,{method:method||'GET',headers:method?{'X-NMS-Live':'1'}:{}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可找行星。'}:await a.json()}catch{r={ok:false,error:'连不上游戏'}}
+  seekBusy=false;seekAt=Date.now()
+  if(!r.ok){seekSay=r.error;if(!method)seek=null}
+  else{seekSay='';if(r.id!==seek?.id){seekHits=[];seekGoal=null}seek=r;if(r.id)seekHits.push(...r.list.map(world).slice(0,Math.max(0,r.total-seekHits.length)))}
+  if(group==='seek'){drawSeek();drawWorld()}
+}
+// 正在找的时候，换到别的页面或切到后台也要偶尔问一声：模块长时间没人问就会先歇着，不白占游戏的时间
+function pollSeek(now){if(!state||!now&&!seek?.on&&group!=='seek')return;if(now||Date.now()-seekAt>(group==='seek'&&!document.hidden?seek?.on?900:4000:8000))askSeek({})}
+function startSeek(){
+  if(look.away&&look.from.length<12){seekSay=`还差 ${12-look.from.length} 个符文。`;return drawSeek()}
+  const q=look.away?{from:look.from}:{};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
+  seekJump=true;askSeek({...q,start:1},'POST')
+}
+function seekChips([key,label,opts]){
+  return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...opts.map(([v,t,c])=>{
+    const b=el('button',{onclick(){const now=look[key]||[];look[key]=now.includes(v[0])?now.filter(n=>!v.includes(n)):[...now,...v];b.setAttribute('aria-pressed',look[key].includes(v[0]));saveLook();chosen()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t)
+    b.setAttribute('aria-pressed',!!look[key]?.includes(v[0]));return b}))
+}
+function chosen(){   // 一句话说清现在选了什么
+  const t=SEEK.filter(([k])=>look[k]?.length).map(([k,label,o])=>`${label}：${o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}`)
+  if($('seekPick'))$('seekPick').textContent=t.length?t.join('；')+'。':'还没有选条件，会把附近的行星全部列出来。'
+}
+function drawSeek(){
+  const m=$('main'),key='seek'+look.away
+  if(!$('seekSay')||m.shown!==key){
+    m.shown=key
+    const row=k=>seekChips(SEEK[ROW[k].n]),fold=(t,...k)=>{const d=el('details',{className:'fold',open:look.open.includes(t)||k.some(n=>look[n]?.length)},el('summary',{textContent:t}),el('div',{},...k.map(row)));d.ontoggle=()=>{look.open=look.open.filter(v=>v!==t).concat(d.open?t:[]);saveLook()};return d}
+    const pick=el('div',{className:'pick2',role:'group',ariaLabel:'从哪里开始找'},...[[false,'从我所在的星系开始'],[true,'用符文指定起点']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){look.away=v;seekSay='';saveLook();drawSeek()}});b.setAttribute('aria-pressed',look.away===v);return b}))
+    m.replaceChildren(el('h2',{textContent:'找行星'}),
+      el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
+      el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
+      el('section',{className:'ask'},row('biome'),row('size'),row('water'),row('ring'),fold('地形和地貌','relief','sub')),
+      el('section',{className:'ask'},row('guard'),row('storm'),row('rainbow'),fold('画面滤镜','filter')),
+      el('section',{className:'ask'},fold('颜色','sky','sea','grass','leaf','sand')),
+      el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){askSeek({more:1},'POST')}}),
+        el('button',{textContent:'清除条件',onclick(){for(const[k]of SEEK)delete look[k];saveLook();m.shown='';drawSeek()}})),el('p',{id:'seekSay',className:'empty',role:'status'})),
+      el('div',{id:'seekList'}))
+    chosen()
+  }
+  const s=seek,ran=!!s?.id
+  $('seekGo').textContent=ran?'按这些条件重新找':'开始找';$('seekStop').hidden=!s?.on;$('seekMore').hidden=!ran||s.on||!!s.problem;$('seekMore').textContent=s?.full?'再找 100 颗':'接着找'
+  const done=ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系、${s.planets.toLocaleString('en-US')} 颗行星，找到 ${s.total} 颗，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`:''
+  $('seekSay').textContent=seekSay||(!ran?'每个分类里选多个是“任意一个”，不同分类要同时满足。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找。${done}`:`${s.full?'够 100 颗，先停下。':'已停止。'}${done}`)
+  const box=$('seekList');if(box.of!==s?.id){box.of=s?.id;box.replaceChildren()}
+  for(const w of seekHits.slice(box.children.length)){
+    const v=w.v,b=el('button',{className:'world',onclick(){seekGoal=w;for(const c of box.children)c.setAttribute('aria-pressed',c===b);drawWorld();$('side').scrollIntoView({block:'nearest'})}},
+      el('b',{textContent:w.title}),el('span',{textContent:light(w.far)}),mini(runesOf(w.code)),
+      el('small',{textContent:[said('star',v.star)+'色恒星',said('biome',v.biome),v.size===3?'卫星':said('size',v.size)+'行星',v.water?'有水':'没有水',...v.ring?['有星环']:[],'哨兵'+said('guard',v.guard),v.storm?said('storm',v.storm)+'有风暴':'没有风暴',w.kinds.map(name).join('、')].join('，')}))
+    b.setAttribute('aria-pressed',seekGoal===w);box.append(b)}
+  if(seekJump&&box.firstChild){seekJump=false;m.scrollTo({top:box.offsetTop-m.offsetTop-$('seekBar').offsetHeight-10})}
+}
+function drawWorld(){
+  const side=$('side'),w=seekGoal
+  if(side.world===w&&side.firstChild&&side.of==='seek')return
+  side.world=w;side.of='seek'
+  if(!w)return side.replaceChildren(el('p',{textContent:'选好条件点“开始找”，会一边找一边列出来，找的时候可以照常玩。点一颗行星看详情。只读取游戏数据，不改动存档。'}))
+  const code=runesOf(w.code),dot=(k,n)=>[el('i',{className:'dot',style:'background:'+hue(w.rgb[n])}),said(k,w.v[k])]
+  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
+  side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),
+    el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
+    el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),
+    el('dl',{className:'facts'},...facts.flatMap(([t,...v])=>[el('dt',{textContent:t}),el('dd',{},...v)])))
+}
 function drawMain(){
+  if(group==='seek')return drawSeek()
   if(group==='hot')return drawHot()
   if(group==='money'&&state.money)return drawMoney()
   const all=pages(),find=k=>all.find(p=>p.key===k&&p.stores),g=find(group)||group==='boxes'&&find('freighter')||all[0]   // 贮藏箱离得太远会消失，退回货船本体
@@ -295,7 +397,8 @@ function drawMain(){
 function draw(){drawMain();drawNav()}
 function drawSide(){
   const side=$('side')
-  if(state&&group==='hot')return drawGuide()
+  side.of='';if(state&&group==='hot')return drawGuide()
+  if(state&&group==='seek')return drawWorld()
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
   msg.setAttribute('role','status')
@@ -374,7 +477,7 @@ async function poll(force){
   const now=mark();if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }
 fetch('/items.json').then(r=>r.json()).then(j=>{items=j;byId=new Map(j.map(i=>[i[0],i]));last='';poll()})
-drawSide();setInterval(()=>document.hidden||poll(),1000);setInterval(pollHot,500);document.onvisibilitychange=()=>document.hidden||poll()
+drawSide();setInterval(()=>document.hidden||poll(),1000);setInterval(pollHot,500);setInterval(pollSeek,900);document.onvisibilitychange=()=>document.hidden||poll()
 </script>
 </body>
 </html>

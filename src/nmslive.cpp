@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -1234,7 +1235,8 @@ static void checkHotspots() {
 
 // 由编号取一颗没去过的星球：名字和五种产物。结果留着，换搜索条件时不用重算
 struct FarPlanet { uint64_t code; std::string name; RawId kinds[5]; };
-static std::string describePlanet(char *sys, const std::string &runes, FarPlanet &out) {
+static bool systemExists(uint64_t system);
+static std::string readRunes(char *sys, const std::string &runes, uint64_t &code) {
     if (!gFarProblem.empty()) return "与当前游戏版本不兼容，按符文查星球已停用：" + gFarProblem;
     uint64_t v = 0;
     for (char c : runes) {
@@ -1243,12 +1245,17 @@ static std::string describePlanet(char *sys, const std::string &runes, FarPlanet
     }
     if (runes.size() != 12) return "符文要正好 12 个";
     // 符文依次是星球 1 位、星系 3 位、星区 8 位；游戏编号在星系和星区之间多两位银河号。与传送门一样，0 号当作 1 号
-    int planet = std::max<int>(1, v >> 44);
-    const uint64_t system = std::max<uint64_t>(1, v >> 32 & 0xFFF) << 40 | (H.system(sys) & 0xFF00000000ull) | (v & 0xFFFFFFFF), code = system | static_cast<uint64_t>(planet) << 52;
+    const uint64_t system = std::max<uint64_t>(1, v >> 32 & 0xFFF) << 40 | (H.system(sys) & 0xFF00000000ull) | (v & 0xFFFFFFFF);
+    code = system | std::max<uint64_t>(1, v >> 44) << 52;
+    return systemExists(system) ? "" : "这个地址上没有星系，请核对第 2 到第 12 个符文";
+}
+static std::string describePlanet(char *sys, const std::string &runes, FarPlanet &out) {
     static FarPlanet last;
+    uint64_t code;
+    std::string bad = readRunes(sys, runes, code);
+    if (!bad.empty()) return bad;
     if (last.code == code) { out = last; return ""; }
-    uint64_t fixed = 0;
-    if (!F.valid(system | 1ull << 52, &fixed, true, true)) return "这个地址上没有星系，请核对第 2 到第 12 个符文";
+    const int planet = code >> 52;
     static void *data = F.make().ptr;
     alignas(16) static char attributes[0x1000], about[0x1000];   // 实际用 0x770 和 0x170 字节；游戏自己也是反复使用同一份
     if (!data) return "没有取到星系资料";
@@ -1360,6 +1367,362 @@ static std::string findHotspots(const Args &a) {
         }
     }
     return out + "]}";
+}
+
+// ---------------------------------------------------------------- 找行星：从起点由近到远，用游戏自己的生成步骤现算每颗行星
+// 只跑筛选要用的几步，跳过很慢的地貌物件和动物；每一步的随机种子由行星种子单独推出，所以跳着跑结果也一样
+struct Voxel { int16_t x, z, y; uint8_t valid; };
+static struct {
+    void (*voxel)(const Voxel *, void *);                    // 星区属性，含紫色星系的编号范围
+    void (*star)(uint64_t, void *);                          // 恒星属性
+    void (*blank)(void *);                                   // 行星资料的初始化
+    void (*seed)(void *, void *, int);                       // 换成第几步的随机种子
+    void (*basics)(void *, void *, int, const uint64_t *, bool);
+    void (*weather)(void *, void *, int, uint64_t);
+    void (*filter)(void *, void *, uint64_t);
+    void (*minerals)(void *, void *, uint64_t);
+    void (*relief)(void *, void *), (*ground)(void *, void *), (*colours)(void *, void *), (*sky)(void *, void *);
+    void (*water)(void *, void *, bool);
+    V4 (*waterColour)(void *, int);
+} S;
+static std::string gSeekProblem = "还没检查";   // 非空时只停用找行星
+static const int kGeneratorSize = 0xC10, kPlanetData = 0x3AE0, kPurpleCount = 0x78, kPurpleStart = 0x7C, kStarColour = 0x6A0;
+enum { pRainbow = 0x1E40, pFilter = 0x1E44, pStorm = 0x1E48, pSky = 0x1E34, pTerrainSeed = 0x2AE0, pRings = 0x2020, pSea = 0x3178, pSeed = 0x3220, pContinents = 0x32B4, pBiome = 0x32B8, pSub = 0x32BC,
+       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pIndex = 0x353C, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
+
+static uint32_t strWord(int reg, int base, int at) { return 0xB9000000 | static_cast<uint32_t>(at / 4) << 10 | base << 5 | reg; }   // str w寄存器, [x基址, #位置]
+static void checkSeek() {
+    std::string lost;
+    auto get = [&](auto &out, const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到生成行星的函数";
+        out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
+    };
+    get(S.voxel, "_ZN27cGcGalaxyAttributeGenerator13ClassifyVoxelERK26cGcGalacticVoxelCoordinateR28cGcGalaxyVoxelAttributesData");
+    get(S.star, "_ZN27cGcGalaxyAttributeGenerator18ClassifyStarSystemEmR27cGcGalaxyStarAttributesData");
+    get(S.blank, "_ZN13cGcPlanetData11SetDefaultsEv");
+    get(S.seed, "_ZN18cGcPlanetGenerator8ReseedToER13cGcPlanetData15eGenerationSeed");
+    get(S.basics, "_ZN18cGcPlanetGenerator14GenerateBasicsER13cGcPlanetDataiRKmb");
+    get(S.weather, "_ZN18cGcPlanetGenerator15GenerateWeatherER13cGcPlanetDataim");
+    get(S.filter, "_ZN18cGcPlanetGenerator20GenerateScreenFilterER13cGcPlanetDatam");
+    get(S.minerals, "_ZN18cGcPlanetGenerator18GenerateSubstancesER13cGcPlanetDatam");
+    get(S.relief, "_ZN18cGcPlanetGenerator22GenerateTerrainSettingER13cGcPlanetData");
+    get(S.ground, "_ZN18cGcPlanetGenerator15GenerateTerrainER13cGcPlanetData");
+    get(S.colours, "_ZN18cGcPlanetGenerator22GenerateColourPalettesER13cGcPlanetData");
+    get(S.sky, "_ZN18cGcPlanetGenerator11GenerateSkyER13cGcPlanetData");
+    get(S.water, "_ZN18cGcPlanetGenerator13GenerateWaterER13cGcPlanetDatab");
+    get(S.waterColour, "_ZN18cGcPlanetGenerator17DeriveWaterColourEi");
+    gSeekProblem = !lost.empty() ? lost : gFarProblem;
+    if (!gSeekProblem.empty() || getenv("NMS_LIVE_MOCK")) return;
+    // 各步骤把结果写在行星资料的哪里。没有列出的位置，每次开始找时会拿游戏完整算出的结果核对
+    auto need = [](const void *fn, int bytes, uint32_t v, const char *what) { if (!contains(fn, bytes / 4, v)) gSeekProblem = std::string("行星资料的位置对不上：") + what; };
+    auto at = [](auto fn) { return reinterpret_cast<const void *>(fn); };
+    need(at(S.basics), 0x4EC, strWord(8, 19, 0x3540), "基础");
+    need(at(S.weather), 0x504, strWord(8, 20, pRainbow), "彩虹");
+    need(at(S.weather), 0x504, strWord(10, 20, pStorm), "风暴");
+    need(at(S.sky), 0x178, strWord(15, 1, pSky), "天空");
+    need(at(S.sky), 0x178, 0xF9400000 | 0x518 / 8 << 10 | 8, "天空颜色表");
+    need(at(S.seed), 0xD0, 0xB9400000 | pSeed / 4 << 10 | 1 << 5 | 10, "种子");
+    need(at(S.voxel), 0x250, 0xFD000000 | kPurpleCount / 8 << 10 | 19 << 5, "紫色星系");
+}
+
+// 紫色星系在每个星区有单独一段编号，排在普通星系后面
+static bool purpleRange(uint32_t voxel, int &from, int &to) {
+    alignas(16) char about[0x400] = {};
+    Voxel at{static_cast<int16_t>(static_cast<int32_t>(voxel << 20) >> 20), static_cast<int16_t>(static_cast<int32_t>(voxel << 8) >> 20), static_cast<int16_t>(static_cast<int8_t>(voxel >> 24)), 1};
+    F.voxel(about);
+    S.voxel(&at, about);
+    int n = *reinterpret_cast<int *>(about + kPurpleCount);
+    from = *reinterpret_cast<int *>(about + kPurpleStart), to = from + n;
+    return n > 0 && from > 0 && to <= 0x1000;
+}
+static bool systemExists(uint64_t system) {   // system 是不带行星号的编号
+    uint64_t fixed = 0;
+    int from, to, n = system >> 40 & 0xFFF;
+    if (F.valid(system | 1ull << 52, &fixed, true, true)) return true;
+    return gSeekProblem.empty() && purpleRange(static_cast<uint32_t>(system), from, to) && n >= from && n < to;
+}
+// 星区里普通星系的最大编号。游戏遇到不存在的编号会改成“总数乘以一个 0 到 1 之间的随机数”，随机数由编号本身算出，
+// 编号最高 8 位和行星号不影响别的判断，挑出让随机数最接近 1 的那一个，改正后的编号就正好是最后一个星系
+static int lastSystem(uint64_t galaxy, uint32_t voxel) {
+    const uint32_t k = 0x5A76F899, mix = voxel ^ (voxel >> 16 | voxel << 16), low = std::max(1u, voxel) * k;
+    const uint32_t keep = 0xFFF00 | static_cast<uint32_t>(galaxy);            // 编号的高 32 位：星系号取最大的 FFF，再加银河号
+    const uint32_t part = low + ((keep ^ mix) & 0xFFFFF);                     // 低 20 位是定死的，只能挑高 12 位
+    const uint32_t high = ((0xFFF00000u - (part & 0xFFF00000u)) ^ (mix & 0xFFF00000u)) | keep;
+    uint64_t fixed = 0;
+    if (F.valid(static_cast<uint64_t>(high) << 32 | voxel, &fixed, true, true) || static_cast<uint32_t>(fixed) != voxel) return 0;
+    return fixed >> 40 & 0xFFF;
+}
+
+// 颜色归类：按人眼感受的明暗、浓淡、色相划分，个别交界处的颜色单独列出
+static int family(uint32_t rgb) {
+    static const struct { uint32_t rgb; int family; } odd[] = {
+        {0x98746E, 2}, {0xDECFC3, 2}, {0xFBA0AB, 9}, {0xCC4F27, 1}, {0x444831, 11}, {0x63382F, 2}, {0x635541, 2}, {0x6B443B, 2}, {0xAA7C30, 2}, {0xAD9284, 2}, {0x656D57, 4}, {0x96478D, 8},
+        {0xA18A4B, 3}, {0xAF79A8, 9}, {0xC54E12, 1}, {0xC75C0F, 1}, {0xC93C00, 1}, {0xCC5725, 1}, {0xD24700, 1}, {0x5C3732, 2}, {0x676049, 2}, {0x695047, 2}, {0x769397, 6}, {0x809FA4, 6}};
+    for (auto &o : odd) if (o.rgb == rgb) return o.family;
+    double c[3];
+    int most = 0;
+    for (int i = 0; i < 3; i++) {
+        int v = rgb >> (16 - 8 * i) & 255;
+        most = std::max(most, v);
+        c[i] = v / 255.;
+        c[i] = c[i] <= .04045 ? c[i] / 12.92 : pow((c[i] + .055) / 1.055, 2.4);
+    }
+    if (most <= 16) return 10;
+    double l = cbrt(.4122214708 * c[0] + .5363325363 * c[1] + .0514459929 * c[2]), m = cbrt(.2119034982 * c[0] + .6806995451 * c[1] + .1073969566 * c[2]), s = cbrt(.0883024619 * c[0] + .2817188376 * c[1] + .6299787005 * c[2]);
+    double a = 1.9779984951 * l - 2.428592205 * m + .4505937099 * s, b = .0259040371 * l + .7827717662 * m - .808675766 * s, light = .2104542553 * l + .793617785 * m - .0040720468 * s;
+    double hue = atan2(b, a) * 180 / M_PI;
+    if (hue < 0) hue += 360;
+    if (hypot(a, b) < .037) return 11;
+    if (hue >= 331.55) return hue < 359.9 ? 9 : 0;
+    if (hue < 35) return 0;
+    if (hue < 78 && light >= .6) return 1;
+    if (hue < 112.1) return hue < 70 || light < .655 ? (hue < 97.5 ? 2 : 4) : 3;
+    return hue < 129.6 ? 4 : hue < 172.5 ? 5 : hue < 228 ? 6 : hue < 283 ? 7 : 8;
+}
+static uint32_t toRGB(const V4 &c) {
+    uint32_t r = 0;
+    for (int i = 0; i < 3; i++) {
+        double v = std::max(0.f, std::min(1.f, c[i]));
+        v = v <= .0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - .055;
+        r = r << 8 | static_cast<uint32_t>(lround(v * 255));
+    }
+    return r;
+}
+
+enum Key { STAR, BIOME, SUB, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, KEYS };
+static const char *const kKeys[KEYS] = {"star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand"};
+struct Planet {
+    uint64_t code;
+    float light;             // 离起点大约多少光年
+    std::string name;
+    int v[KEYS];
+    uint32_t rgb[5];         // 天空、水、草、叶、沙
+    RawId kinds[5];
+};
+static const int kSeekStep = 100, kSeekFar = 128;    // 一次最多找多少颗；最远找多少个星区
+static const float kVoxelLight = 400;                // 一个星区约宽 400 光年
+static struct {
+    bool on = false, full = false;
+    int id = 0;
+    std::string problem, from;
+    std::bitset<128> want[KEYS];
+    uint64_t galaxy = 0, systems = 0, planets = 0, polled = 0;
+    int x = 0, y = 0, z = 0, shell = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
+    struct Spot { int16_t x, y, z; float far; };
+    std::vector<Spot> ring;
+    size_t at = 0;
+    std::vector<Planet> found;
+    bool wants(Key k, int v) const { return want[k].none() || (v >= 0 && v < 128 && want[k][v]); }
+} gSeek;
+alignas(16) static char gMaker[kGeneratorSize], gPlanet[0x8000];   // 行星生成器的副本：随机数状态各用各的，不影响游戏自己生成
+template <class T> static T &peek(void *base, int at) { return *reinterpret_cast<T *>(static_cast<char *>(base) + at); }
+
+// 算一颗行星，不符合条件就尽早放弃。full 为真时全部算完
+static bool study(uint64_t code, char *in, Planet &p, bool full) {
+    static char blank[sizeof gPlanet];
+    static bool ready = false;
+    if (!ready) S.blank(blank), ready = true;
+    char *d = gPlanet, *g = gMaker;
+    memcpy(d, blank, kPlanetData);
+    const uint64_t seed = peek<uint64_t>(in, 0x20);
+    const bool seeded = peek<bool>(in, 0x28);
+    peek<uint64_t>(d, pSeed) = peek<uint64_t>(d, pTerrainSeed) = seed;
+    peek<bool>(d, pSeed + 8) = peek<bool>(d, pTerrainSeed + 8) = seeded;
+    memcpy(d + pBiome, in + 0x30, 8);
+    peek<int>(d, pClass) = peek<int>(in, 0x38);
+    peek<int>(d, pSize) = peek<int>(in, 0x40);
+    peek<int>(d, pStar) = peek<int>(in, 0x48);
+    peek<int>(d, pIndex) = peek<int>(in, 0x3C);
+    d[pPrime] = in[0x52], d[pRings] = in[0x4D], d[pContinents] = in[0x4C], d[pAbandoned] = in[0x4E], d[pEmpty] = in[0x4F], d[pGas] = in[0x50];
+    auto pass = [&](Key k, int v) { p.v[k] = v; return full || gSeek.wants(k, v); };
+    auto paint = [&](Key k, const V4 &c) { p.rgb[k - SKY] = toRGB(c); return pass(k, family(p.rgb[k - SKY])); };
+    p.code = code;
+    if (!pass(SIZE, peek<int>(d, pSize)) || !pass(RING, d[pRings] != 0)) return false;
+    S.seed(g, d, 0);
+    S.basics(g, d, peek<int>(in, 0x44), &code, false);
+    if (!pass(BIOME, peek<int>(d, pBiome)) || !pass(SUB, peek<int>(d, pSub)) || !pass(GUARD, peek<int>(d, pGuard + 0x18 * 2))) return false;
+    S.seed(g, d, 12);
+    S.weather(g, d, peek<int>(in, 0x44), code);
+    S.filter(g, d, code);
+    if (!pass(STORM, peek<int>(d, pStorm)) || !pass(RAINBOW, peek<int>(d, pRainbow)) || !pass(FILTER, peek<int>(d, pFilter))) return false;
+    S.seed(g, d, 13);
+    S.sky(g, d);
+    const int biome = peek<int>(d, pSub) == 26 ? 13 : peek<int>(d, pSub) == 25 ? 12 : peek<int>(d, pBiome), tint = peek<int>(d, pSky);
+    char *table = peek<char *>(g, 0x518), *row = table + biome * 16;
+    if (peek<int>(row, 8) <= 0) row = table + 0x120;
+    if (biome < 0 || biome > 17 || tint < 0 || tint >= peek<int>(row, 8)) return gSeek.problem = "天空颜色表对不上", false;
+    if (!paint(SKY, peek<V4>(peek<char *>(row, 0), tint * 0xE0 + 0x70))) return false;
+    S.seed(g, d, 2);
+    S.colours(g, d);
+    if (!paint(GRASS, peek<V4>(d, 0)) || !paint(LEAF, peek<V4>(d, 0x70 * 2)) || !paint(SAND, peek<V4>(d, 0x70 * 7))) return false;
+    S.seed(g, d, 19);
+    S.minerals(g, d, code);
+    S.seed(g, d, 4);
+    S.relief(g, d);
+    S.ground(g, d);
+    if (!pass(RELIEF, peek<int>(d, pRelief)) || !pass(WATER, peek<float>(d, pSea) > 0)) return false;
+    S.seed(g, d, 17);
+    S.water(g, d, false);
+    if (!paint(SEA, S.waterColour(g, peek<int>(d, pWater)))) return false;
+    return p.v[WATER] || full || gSeek.want[SEA].none();   // 没有水的行星不算有水色
+}
+// 与游戏完整算出的结果核对，顺便取名字和产物
+static bool confirm(char *sys, char *in, Planet &p) {
+    alignas(16) static char about[0x1000];
+    memset(about, 0, 0x100);
+    F.planet(sys + kGenerator, about, in, p.code, false);
+    p.name.assign(about, strnlen(about, 127));
+    memcpy(p.kinds, about + kFarMinerals, 3 * sizeof(RawId));
+    if (p.v[BIOME] >= 0 && p.v[BIOME] <= 16) memcpy(p.kinds + 3, H.table() + p.v[BIOME] * 32, 2 * sizeof(RawId));
+    const int v[][2] = {{p.v[BIOME], peek<int>(about, 0x80)}, {p.v[SUB], peek<int>(about, 0x84)}, {p.v[STORM], peek<int>(about, 0x168)}, {p.v[WATER], peek<uint8_t>(about, 0x120)}, {p.v[RELIEF], peek<int>(about, 0x134)}};
+    for (auto &e : v)
+        if (e[0] != e[1]) return gSeek.problem = "算出的行星与游戏的结果对不上（第 " + std::to_string(&e - v + 1) + " 项），已停止", false;
+    return true;
+}
+static void studySystem(char *sys, uint64_t system, float light) {
+    static void *data = F.make().ptr;
+    alignas(16) static char attributes[0x1000];
+    if (!data) { gSeek.problem = "没有取到星系资料"; return; }
+    if (gSeek.want[STAR].any()) {   // 先看恒星颜色，不对就不用往下算
+        F.star(attributes + kStarAttributes);
+        S.star(system, attributes + kStarAttributes);
+        if (!gSeek.wants(STAR, peek<int>(attributes, kStarAttributes + kStarColour))) return;
+    }
+    memset(attributes, 0, sizeof attributes);
+    F.voxel(attributes);
+    F.star(attributes + kStarAttributes);
+    const uint64_t code = system | 1ull << 52;
+    F.describe(&code, data, attributes);
+    const int planets = peek<int>(data, kPlanets), star = peek<int>(attributes, kStarAttributes + kStarColour);
+    if (planets < 0 || planets > 8 || star < 0 || star > 4) { gSeek.problem = "星系资料不正常，已停止"; return; }
+    gSeek.systems++;
+    for (int i = 0; i < planets && gSeek.problem.empty(); i++) {
+        Planet p{};
+        char *in = static_cast<char *>(data) + kInputs + i * kInputSize;
+        const uint64_t me = system | static_cast<uint64_t>(i + 1) << 52;
+        p.light = light, p.v[STAR] = star;
+        gSeek.planets++;
+        if (gSeek.checks < 12) {   // 每次开始找，先拿头几颗核对
+            Planet q = p;
+            study(me, in, q, true);
+            if (!gSeek.problem.empty() || !confirm(sys, in, q)) return;
+            gSeek.checks++;
+        }
+        if (study(me, in, p, false) && confirm(sys, in, p)) gSeek.found.push_back(p);
+    }
+}
+static void nextShell() {   // 到起点距离取整后相同的星区为一圈，圈内再从近到远
+    auto &s = gSeek;
+    s.ring.clear(), s.at = 0;
+    const int r = s.shell, inner = r ? r * r - r + 1 : 0, outer = r * r + r;   // 距离在 r 前后半格以内，平方后都是整数
+    for (int x = -r; x <= r; x++)
+        for (int y = -std::min(r, 254); y <= std::min(r, 254); y++) {
+            const int flat = x * x + y * y;
+            if (flat > outer || abs(s.x + x) > 2047 || abs(s.y + y) > 127) continue;
+            for (int z = flat >= inner ? 0 : static_cast<int>(ceil(sqrt(inner - flat))); z * z + flat <= outer; z++)
+                for (int side = z ? -1 : 1; side <= 1; side += 2)
+                    if (abs(s.z + side * z) <= 2047) s.ring.push_back({static_cast<int16_t>(s.x + x), static_cast<int16_t>(s.y + y), static_cast<int16_t>(s.z + side * z), sqrtf(flat + z * z)});
+        }
+    std::sort(s.ring.begin(), s.ring.end(), [](auto &a, auto &b) { return a.far < b.far; });
+}
+static uint32_t voxelOf(int x, int y, int z) { return (x & 0xFFF) | (z & 0xFFF) << 12 | static_cast<uint32_t>(y & 0xFF) << 24; }
+static uint64_t micros() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static const char *seekWait() {   // 需要先歇着的原因
+    return !playing() ? "不在游戏画面里（星图、菜单或加载中），先暂停" : micros() - gSeek.polled > 90000000 ? "面板已关闭" : "";
+}
+static void seekFrame() {   // 每帧执行，最多占用几毫秒
+    auto &s = gSeek;
+    if (!s.on || *seekWait()) return;
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return;
+    memcpy(gMaker, sys + kGenerator, sizeof gMaker);
+    for (uint64_t begin = micros(); s.on && micros() - begin < 6000;) {
+        if (s.next <= s.last || s.purple < s.purpleEnd) {
+            const int n = s.next <= s.last ? s.next++ : s.purple++;
+            const auto &v = s.ring[s.at - 1];
+            studySystem(sys, static_cast<uint64_t>(n) << 40 | s.galaxy << 32 | voxelOf(v.x, v.y, v.z), v.far * kVoxelLight);
+        } else if (s.at < s.ring.size()) {
+            const auto &v = s.ring[s.at++];
+            const uint32_t voxel = voxelOf(v.x, v.y, v.z);
+            std::bitset<128> plain = s.want[STAR];
+            plain.reset(4);
+            s.next = 1, s.last = s.want[STAR].none() || plain.any() ? lastSystem(s.galaxy, voxel) : 0;
+            if (!s.wants(STAR, 4) || !purpleRange(voxel, s.purple, s.purpleEnd)) s.purple = s.purpleEnd = 0;
+        } else if (s.shell < kSeekFar) s.shell++, nextShell();
+        else s.on = false;
+        if (static_cast<int>(s.found.size()) >= s.limit) s.on = false, s.full = true;
+        if (!s.problem.empty()) { s.on = false; say("找行星停止：%s", s.problem.c_str()); }
+    }
+}
+static std::string seekState(const Args &a) {
+    auto &s = gSeek;
+    s.polled = micros();
+    if (!gSeekProblem.empty()) return fail("与当前游戏版本不兼容，找行星已停用：" + gSeekProblem);
+    auto since = a.find("since"), id = a.find("id");
+    size_t from = since != a.end() && id != a.end() && atoi(id->second.c_str()) == s.id ? std::max(0, atoi(since->second.c_str())) : 0;
+    char b[256];
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"full\":%s,\"systems\":%llu,\"planets\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", s.full ? "true" : "false",
+             static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), (s.at && s.at <= s.ring.size() ? s.ring[s.at - 1].far : s.shell) * kVoxelLight, s.found.size());
+    std::string out = b + quote(s.on ? seekWait() : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
+    for (size_t i = from; i < s.found.size() && i < from + 200; i++) {
+        const Planet &p = s.found[i];
+        snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,", i > from ? "," : "", static_cast<unsigned long long>(p.code), p.light);
+        out += b + quote(p.name) + ",[";
+        for (int k = 0; k < KEYS; k++) out += (k ? "," : "") + std::to_string(p.v[k]);
+        out += "],[";
+        for (int k = 0; k < 5; k++) out += (k ? "," : "") + std::to_string(p.rgb[k]);
+        out += "],[";
+        for (int k = 0; k < 5; k++) out += (k ? "," : "") + quote(p.kinds[k].s, 16);
+        out += "]]";
+    }
+    return out + "]}";
+}
+static std::string seekSet(const Args &a) {
+    auto &s = gSeek;
+    if (!gSeekProblem.empty()) return fail("与当前游戏版本不兼容，找行星已停用：" + gSeekProblem);
+    if (a.count("stop")) { s.on = false; return seekState(a); }
+    if (!playing()) return fail("还没有进入存档，或者正在加载");
+    if (a.count("more")) {
+        if (!s.id || !s.problem.empty()) return fail("还没有开始找");
+        if (s.full) s.limit += kSeekStep;
+        s.full = false, s.on = true;
+        return seekState(a);
+    }
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return fail("还没有进入存档");
+    uint64_t code = H.system(sys);
+    auto runes = a.find("from");
+    if (runes != a.end()) {
+        std::string bad = readRunes(sys, runes->second, code);
+        if (!bad.empty()) return fail(bad);
+    }
+    std::bitset<128> want[KEYS];
+    for (int k = 0; k < KEYS; k++) {
+        auto one = a.find(kKeys[k]);
+        if (one == a.end()) continue;
+        for (const char *c = one->second.c_str(); *c;) {
+            char *end;
+            long v = strtol(c, &end, 10);
+            if (end == c || v < 0 || v > 127 || (*end && *end != ',')) return fail("筛选条件不正确");
+            want[k].set(v);
+            c = *end ? end + 1 : end;
+        }
+    }
+    const uint32_t voxel = static_cast<uint32_t>(code);
+    const int last = lastSystem(code >> 32 & 0xFF, voxel);
+    uint64_t base = code & 0xFFFFFFFFFFull, fixed;
+    if (last < 1 || !F.valid(base | static_cast<uint64_t>(last) << 40 | 1ull << 52, &fixed, true, true) || F.valid(base | static_cast<uint64_t>(last + 1) << 40 | 1ull << 52, &fixed, true, true)) return fail("起点星区的星系数量对不上，已停止");
+    s = {.id = s.id};
+    std::copy(want, want + KEYS, s.want);
+    s.id++, s.on = true, s.limit = kSeekStep, s.last = -1;
+    s.galaxy = code >> 32 & 0xFF;
+    s.x = static_cast<int32_t>(voxel << 20) >> 20, s.z = static_cast<int32_t>(voxel << 8) >> 20, s.y = static_cast<int8_t>(voxel >> 24);
+    char b[16];
+    snprintf(b, sizeof b, "%012llX", static_cast<unsigned long long>((code >> 52 & 0xF ? code >> 52 & 0xF : 1) << 44 | (code >> 40 & 0xFFF) << 32 | voxel));
+    s.from = b;
+    nextShell();
+    return seekState(a);
 }
 
 // ---------------------------------------------------------------- 中文输入
@@ -1697,14 +2060,14 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots";
-    if (!(method == "GET" && (state || fit || rolls || hot)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock))) return reply(fd, 404, "text/plain", "没有这个地址");
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek";
+    if (!(method == "GET" && (state || fit || rolls || hot || seek)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -1749,6 +2112,8 @@ static void onFrame() {
         if (!gHotProblem.empty()) say("找热点停用：%s", gHotProblem.c_str());
         checkFar();
         if (!gFarProblem.empty()) say("按符文查星球停用：%s", gFarProblem.c_str());
+        checkSeek();
+        if (!gSeekProblem.empty()) say("找行星停用：%s", gSeekProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
@@ -1757,6 +2122,7 @@ static void onFrame() {
     }
     pump();
     keepLocked();
+    seekFrame();
     textFrame();
     chatFrame();
 }
