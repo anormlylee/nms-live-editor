@@ -1487,8 +1487,10 @@ static uint32_t toRGB(const V4 &c, float scale = 1) {   // 直接用游戏里的
     return r;
 }
 
-enum Key { STAR, BIOME, SUB, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, FOAM, KEYS };
-static const char *const kKeys[KEYS] = {"star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"};
+using Wants = std::bitset<17 * 32>;
+// LAND 是“生态 × 32 + 地貌编号”：同一个地貌编号在不同生态里是完全不同的东西，要连着生态一起选
+enum Key { STAR, BIOME, LAND, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, FOAM, KEYS };
+static const char *const kKeys[KEYS] = {"star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"};
 struct Planet {
     uint64_t code;
     float light;             // 离起点大约多少光年
@@ -1503,7 +1505,7 @@ static struct {
     bool on = false, full = false;
     int id = 0;
     std::string problem, from;
-    std::bitset<128> want[KEYS];
+    Wants want[KEYS];
     uint64_t galaxy = 0, systems = 0, planets = 0, polled = 0;
     int x = 0, y = 0, z = 0, shell = 0, step = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
     struct Spot { int16_t x, y, z; float far; };
@@ -1511,7 +1513,7 @@ static struct {
     size_t at = 0;
     std::vector<Planet> found;
     int sampled = 0, both[KEYS][KEYS] = {};   // 头一批行星逐项统计：同时符合第 i、j 个条件的有几颗，i 等于 j 时就是单看这一个
-    bool wants(Key k, int v) const { return want[k].none() || (v >= 0 && v < 128 && want[k][v]); }
+    bool wants(Key k, int v) const { return want[k].none() || (v >= 0 && v < static_cast<int>(want[k].size()) && want[k][v]); }
 } gSeek;
 alignas(16) static char gMaker[kGeneratorSize], gPlanet[0x8000];   // 行星生成器的副本：随机数状态各用各的，不影响游戏自己生成
 template <class T> static T &peek(void *base, int at) { return *reinterpret_cast<T *>(static_cast<char *>(base) + at); }
@@ -1539,7 +1541,7 @@ static bool study(uint64_t code, char *in, Planet &p, bool full) {
     if (!pass(SIZE, peek<int>(d, pSize)) || !pass(RING, d[pRings] != 0)) return false;
     S.seed(g, d, 0);
     S.basics(g, d, peek<int>(in, 0x44), &code, false);
-    if (!pass(BIOME, peek<int>(d, pBiome)) || !pass(SUB, peek<int>(d, pSub)) || !pass(GUARD, peek<int>(d, pGuard + 0x18 * 2))) return false;
+    if (!pass(BIOME, peek<int>(d, pBiome)) || !pass(LAND, peek<int>(d, pBiome) * 32 + peek<int>(d, pSub)) || !pass(GUARD, peek<int>(d, pGuard + 0x18 * 2))) return false;
     S.seed(g, d, 12);
     S.weather(g, d, peek<int>(in, 0x44), code);
     S.filter(g, d, code);
@@ -1575,7 +1577,7 @@ static bool confirm(char *sys, char *in, Planet &p) {
     p.name.assign(about, strnlen(about, 127));
     memcpy(p.kinds, about + kFarMinerals, 3 * sizeof(RawId));
     if (p.v[BIOME] >= 0 && p.v[BIOME] <= 16) memcpy(p.kinds + 3, H.table() + p.v[BIOME] * 32, 2 * sizeof(RawId));
-    const int v[][2] = {{p.v[BIOME], peek<int>(about, 0x80)}, {p.v[SUB], peek<int>(about, 0x84)}, {p.v[STORM], peek<int>(about, 0x168)}, {p.v[WATER], peek<uint8_t>(about, 0x120)}, {p.v[RELIEF], peek<int>(about, 0x134)}};
+    const int v[][2] = {{p.v[BIOME], peek<int>(about, 0x80)}, {p.v[LAND], peek<int>(about, 0x80) * 32 + peek<int>(about, 0x84)}, {p.v[STORM], peek<int>(about, 0x168)}, {p.v[WATER], peek<uint8_t>(about, 0x120)}, {p.v[RELIEF], peek<int>(about, 0x134)}};
     for (auto &e : v)
         if (e[0] != e[1]) return gSeek.problem = "算出的行星与游戏的结果对不上（第 " + std::to_string(&e - v + 1) + " 项），已停止", false;
     return true;
@@ -1657,7 +1659,7 @@ static void seekFrame() {   // 每帧执行，最多占用几毫秒
         } else if (s.at < s.ring.size()) {
             const auto &v = s.ring[s.at++];
             const uint32_t voxel = voxelOf(v.x, v.y, v.z);
-            std::bitset<128> plain = s.want[STAR];
+            Wants plain = s.want[STAR];
             plain.reset(4);
             s.next = 1, s.last = s.want[STAR].none() || plain.any() ? lastSystem(s.galaxy, voxel) : 0;
             if (!s.wants(STAR, 4) || !purpleRange(voxel, s.purple, s.purpleEnd)) s.purple = s.purpleEnd = 0;
@@ -1721,14 +1723,14 @@ static std::string seekSet(const Args &a) {
         std::string bad = readRunes(sys, runes->second, code);
         if (!bad.empty()) return fail(bad);
     }
-    std::bitset<128> want[KEYS];
+    Wants want[KEYS];
     for (int k = 0; k < KEYS; k++) {
         auto one = a.find(kKeys[k]);
         if (one == a.end()) continue;
         for (const char *c = one->second.c_str(); *c;) {
             char *end;
             long v = strtol(c, &end, 10);
-            if (end == c || v < 0 || v > 127 || (*end && *end != ',')) return fail("筛选条件不正确");
+            if (end == c || v < 0 || v >= (k == LAND ? static_cast<long>(want[k].size()) : 128) || (*end && *end != ',')) return fail("筛选条件不正确");
             want[k].set(v);
             c = *end ? end + 1 : end;
         }

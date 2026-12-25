@@ -290,17 +290,18 @@ try:
         r = call({"start": 1, **q}); end = time.time() + wait; got = r.get("list", [])
         while r["ok"] and r["on"] and len(got) < enough and time.time() < end: time.sleep(.03); r = call({"since": len(got), "id": r["id"]}, "GET"); got += r["list"]
         return r, got
-    KEYS = ["star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"]
+    KEYS = ["star", "biome", "land", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"]
     def truth(v, n):   # 某星区第 n 号星系的四颗行星，颜色除外
         star = 4 if n >= 0x3E9 else (n * 7 + (v & 0xFF)) % 4
         for i in range(1, 5):
             me = i << 52 | n << 40 | v
-            yield me, [star, 14 if star == 4 and i == 1 else mix(me, 1) % 8, 1 + mix(me, 2) % 27, mix(me, 3) % 4, mix(me, 9) % 31, int(mix(me, 4) % 4 == 0), mix(me, 6) % 4, mix(me, 10) % 2, mix(me, 5) % 4, mix(me, 7) % 4, mix(me, 8) % 84]
+            biome = 14 if star == 4 and i == 1 else mix(me, 1) % 8
+            yield me, [star, biome, biome * 32 + 1 + mix(me, 2) % 27, mix(me, 3) % 4, mix(me, 9) % 31, int(mix(me, 4) % 4 == 0), mix(me, 6) % 4, mix(me, 10) % 2, mix(me, 5) % 4, mix(me, 7) % 4, mix(me, 8) % 84]
     home = 0x02804D0E; count = lambda v: 0x200 if v >> 24 == 2 else 60
     here = [w for n in [*range(1, count(home) + 1), *range(0x3E9, 0x3EE)] for w in truth(home, n)]
     r, got = seek({}, 100)
     ok("找行星：不选条件时按编号全部列出，够 100 颗先停", r["full"] and not r["on"] and [(int(g[0], 16), g[3][:11]) for g in got] == here[:100] and r["from"] == "10BE02804D0E", (r["total"], got[:1], here[:1]))
-    for q in ({"biome": "3", "storm": "0,1", "water": "1"}, {"size": "3", "ring": "1", "guard": "3"}, {"star": "2", "sub": "5,6,7", "rainbow": "0"}, {"filter": "20,42,83"}, {"relief": "4,15,25", "water": "0"}, {"star": "0,4", "biome": "14"}, {"star": "4"}):
+    for q in ({"biome": "3", "storm": "0,1", "water": "1"}, {"size": "3", "ring": "1", "guard": "3"}, {"star": "2", "land": "5,6,7,37,38,39,69,70,71", "rainbow": "0"}, {"land": "20,53", "water": "1"}, {"star": "4", "land": ",".join(map(str, range(449, 463)))}, {"filter": "20,42,83"}, {"relief": "4,15,25", "water": "0"}, {"star": "0,4", "biome": "14"}, {"star": "4"}):
         want = {KEYS.index(k): set(map(int, v.split(","))) for k, v in q.items()}
         need = [w for w in here if all(w[1][k] in v for k, v in want.items())]
         r, got = seek({"from": "10BE02804D0E", **q}, len(need) + 1); mine = [(int(g[0], 16), g[3][:11]) for g in got if g[1] == 0]
@@ -332,7 +333,7 @@ try:
     ok("找行星时游戏照常走", on["on"] and on["systems"] > 100 and a >= b * .5, (a, b, on))
     r, got = seek({"from": "13E902804D0E", "star": "4"}, 5); ok("可以从紫色星系出发", r["ok"] and r["from"] == "13E902804D0E" and got, r)
     ok("按符文能查紫色星系的星球", hot("?planet=13E902804D0E").get("planet") == "13E90002804D0E", hot("?planet=13E902804D0E"))
-    for q, why in (({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系"), ({"biome": "x"}, "筛选条件"), ({"biome": "1,200"}, "筛选条件")): ok(f"找行星：拒绝 {q}", why in call({"start": 1, **q}).get("error", ""), call({"start": 1, **q}))
+    for q, why in (({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系"), ({"biome": "x"}, "筛选条件"), ({"biome": "1,200"}, "筛选条件"), ({"land": "3,544"}, "筛选条件")): ok(f"找行星：拒绝 {q}", why in call({"start": 1, **q}).get("error", ""), call({"start": 1, **q}))
     ok("没有面板标记不能开始找", http("/api/seek?start=1", "POST")[0] == 403)
     open(T + "/wrong", "w").close(); r, got = seek({}, 1, 3); os.remove(T + "/wrong")
     ok("游戏算法变了就停下并说明", not r["on"] and "对不上" in r["problem"] and not got, r)

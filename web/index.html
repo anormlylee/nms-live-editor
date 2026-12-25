@@ -281,11 +281,18 @@ function drawGuide(){
 // 找行星：模块在游戏里由近到远现算，网页只负责选条件、看进度和列结果
 const TINT=[['红','#c0392b'],['橙','#e67e22'],['棕','#8a5a34'],['黄','#e3c33a'],['黄绿','#8f9a3a'],['绿','#3f9b4f'],['青','#3fb0a8'],['蓝','#3d74c9'],['紫','#7d4bc2'],['粉','#d673a8'],['黑','#0a0a0a'],['灰','#8b8f92']].map(([t,c],k)=>[[k],t,c])
 const list=(...t)=>t.map((v,k)=>[[k],v]),named=o=>Object.entries(o).map(([k,t])=>[[+k],t])
+// 同一个地貌编号在不同生态里是完全不同的东西，所以按实际摆放的物件起名，数值是“生态 × 32 + 地貌编号”。
+// 每行是 名字, [地貌编号, 出现在哪些生态…]…，照游戏资源里各生态的物件清单核对过
+const LAND=[['标准',[1,0,1,2,3,4,5,6,12,13,14,15]],['高品质',[2,0,4,5]],['新版地貌',[27,1,2,3,4,5]],['丛林',[27,0]],['新版混搭（仅紫色）',[28,1,2,3,4]],['群岛（仅紫色）',[29,1,3,4,12]],['火山（仅紫色）',[29,13]],
+  ['远古遗迹（含石像）',[3,0,1,2,3,4,5]],['沼泽',[25,0]],['熔岩',[26,2]],['花海',[14,0]],['岩石岛',[13,0]],['孔雀树',[13,5]],['盾形树',[20,2]],['孢子树',[20,1]],['蘑菇林',[20,0]],['蓝蘑菇林',[21,0]],['发光植物',[20,3]],['海生植物（仅紫色）',[7,1,2,5]],
+  ['珊瑚',[21,2],[23,5,14],[20,14]],['水晶',[22,3],[21,14]],['冰柱',[20,4]],['蜂巢',[20,5]],['毒卵',[21,1],[22,1]],['触手',[23,1],[19,0]],['虫害',[24,0,1,2,3,4,5]],['岩石地',[21,4,5]],['苔藓怪石',[22,0],[23,0]],['覆雪怪石',[22,4,14],[20,6],[21,6],[27,14]],['覆沙怪石',[22,5]],
+  ['巨树',[15,0,8,9,10]],['巨型水草',[17,3],[14,8,9,10]],['巨型岩石',[17,4,5,6,8,9,10]],['巨型圆环',[16,8,9,10]],['巨型尖柱',[18,2,8,9,10]],['巨型毒菌',[19,1,8,9,10]],
+  ['金属结构',[3,7]],['光束石',[4,7]],['六边形',[5,7]],['方块',[6,7]],['气泡',[7,0,7]],['碎片',[8,7]],['等高线',[9,7]],['贝壳',[10,7]],['骨刺',[11,7]],['线框',[12,7]],['水培花园',[13,7]]]
 // 顺序与模块给出的数值一致。每个选项是 [对应的数值, 名字, 色块]
 const SEEK=[
   ['star','恒星颜色',[[[0],'黄','#f5d565'],[[1],'绿','#6fd08c'],[[2],'蓝','#6ba6ff'],[[3],'红','#ef6a5a'],[[4],'紫','#a773f0']]],
   ['biome','生态',named({0:'繁茂',1:'有毒',2:'灼热',3:'辐射',4:'冰冻',5:'贫瘠',6:'死寂',7:'怪异',8:'单色红',9:'单色绿',10:'单色蓝',12:'沼泽',13:'熔岩',14:'水世界',15:'气态巨行星'})],
-  ['sub','地貌类型',named({1:'标准',2:'高品质',3:'奇特结构',4:'光束',5:'六边形',6:'方块',7:'气泡',8:'碎片',9:'等高线',10:'贝壳',11:'骨刺',12:'线框',13:'水培花园',14:'巨型植物',15:'巨型丛林',16:'巨型圆环',17:'巨型岩石',18:'巨型焦土',19:'巨型毒菌',20:'变体一',21:'变体二',22:'变体三',23:'变体四',24:'虫害',25:'沼泽',26:'熔岩',27:'新版地貌',28:'重制一',29:'重制二',30:'重制三',31:'重制四'})],
+  ['land','地貌类型',LAND.map(([t,...at])=>[at.flatMap(([n,...on])=>on.map(b=>b*32+n)),t])],
   ['size','大小',list('大','中','小','卫星','巨型')],
   ['relief','地形',['空中浮岛','大峡谷','山脉沟壑','巨型拱门','异形','陨石坑','洞穴','高山','莲叶平台','荒漠'].map((t,k)=>[[k,k+11,k+21],t])],
   ['ring','星环',[[[1],'有'],[[0],'没有']]],
@@ -318,17 +325,26 @@ function startSeek(){
   if(look.away&&look.from.length<12){seekSay=`还差 ${12-look.from.length} 个符文。`;return drawSeek()}
   if(contrary())return
   const q={enough:look.enough,...look.away?{from:look.from}:{}};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
+  if(q.land){q.land=lands().join();delete q.biome}   // 地貌的数值里已经带着生态
   seekJump=true;askSeek({...q,start:1},'POST')
 }
+// 选中的地貌里，生态也对得上的那些
+const lands=()=>(look.land||[]).filter(n=>!look.biome?.length||look.biome.includes(n>>5))
 function seekChips([key,label,opts]){
   return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...opts.map(([v,t,c])=>{
     const b=el('button',{onclick(){const now=look[key]||[];look[key]=now.includes(v[0])?now.filter(n=>!v.includes(n)):[...now,...v];b.setAttribute('aria-pressed',look[key].includes(v[0]));saveLook();chosen()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t)
-    b.setAttribute('aria-pressed',!!look[key]?.includes(v[0]));return b}))
+    b.setAttribute('aria-pressed',!!look[key]?.includes(v[0]))
+    if(key==='land'){b.on=v.map(n=>n>>5);b.title='出现在：'+[...new Set(b.on)].map(n=>said('biome',n)).join('、')}
+    return b}))
 }
+// 只在紫色星系里有的地貌
+const WARP=LAND.flatMap(([t,...at],k)=>ROW.land.o[k][0].filter(n=>t.includes('仅紫色')||n>>5===14||n>>5===15))
 // 按游戏规则不可能同时成立的条件。返回 [原因, 建议去掉的条件]
 function contrary(){
-  const only=(k,...v)=>look[k]?.length&&look[k].every(n=>v.includes(n)),label=k=>`“${ROW[k].t}：${ROW[k].o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}”`
-  const purple=['star','biome','size'].find(k=>only(k,...{star:[4],biome:[14,15],size:[4]}[k])),plain=only('star',0,1,2,3)?'star':only('ring',1)?'ring':''
+  const only=(k,...v)=>look[k]?.length&&(k==='land'?lands():look[k]).every(n=>v.includes(n)),label=k=>`“${ROW[k].t}：${ROW[k].o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}”`
+  if(look.land?.length&&!lands().length)return[`${label('land')}不会出现在${label('biome')}里。`,'land']
+  if(only('star',4)&&only('land',90))return[`${label('land')}只在普通星系里有。`,'land']
+  const purple=['star','biome','size','land'].find(k=>only(k,...{star:[4],biome:[14,15],size:[4],land:WARP}[k])),plain=only('star',0,1,2,3)?'star':only('ring',1)?'ring':''
   if(purple&&plain)return[purple==='star'&&plain==='ring'?'紫色星系里的行星按游戏规则都没有星环。':`${label(purple)}只在紫色星系里有，${plain==='ring'?'而紫色星系里的行星按游戏规则都没有星环':`与${label(plain)}矛盾`}。`,plain]
   if(only('size',3)&&only('ring',1))return['卫星按游戏规则没有星环。','ring']
   const wet=['sea','foam'].find(k=>look[k]?.length);if(only('water',0)&&wet)return[`没有水的行星谈不上${label(wet)}。`,wet]
@@ -350,6 +366,7 @@ function odds(s){
 function chosen(){   // 一句话说清现在选了什么
   const t=SEEK.filter(([k])=>look[k]?.length).map(([k,label,o])=>`${label}：${o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}`)
   if($('seekPick'))$('seekPick').textContent=t.length?t.join('；')+'。':'还没有选条件，会把附近的行星全部列出来。'
+  for(const b of document.querySelectorAll('.chips button'))if(b.on)b.hidden=!!look.biome?.length&&!b.on.some(n=>look.biome.includes(n))&&b.getAttribute('aria-pressed')!=='true'   // 只留所选生态里会出现的地貌
   const bad=contrary();if($('seekBad')){$('seekBad').hidden=!bad;$('seekGo').disabled=!!bad;if(bad)$('seekBad').replaceChildren(bad[0]+'这组条件找不到任何行星。 ',el('button',{textContent:`去掉“${ROW[bad[1]].t}”`,onclick(){delete look[bad[1]];saveLook();$('main').shown='';drawSeek()}}))}
 }
 const more=()=>seek?.full?`再找 ${look.enough} 颗`:'接着找'
@@ -363,7 +380,7 @@ function drawSeek(){
     m.replaceChildren(el('h2',{textContent:'找行星'}),
       el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
       el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有，星环则只有别的星系才有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
-      el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','sub','size','relief','ring'].map(row)),
+      el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','land','size','relief','ring'].map(row)),
       el('section',{className:'ask'},el('h3',{textContent:'环境'}),...['water','foam','storm','guard','rainbow'].map(row)),
       el('section',{className:'ask'},el('h3',{textContent:'外观'}),...['sky','sea','grass','leaf','sand','filter'].map(row)),
       el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('p',{id:'seekBad',className:'warn',role:'alert',hidden:true}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){pace=null;askSeek({more:1,enough:look.enough},'POST')}}),
@@ -379,7 +396,7 @@ function drawSeek(){
   for(const w of seekHits.slice(box.children.length)){
     const v=w.v,b=el('button',{className:'world',onclick(){seekGoal=w;for(const c of box.children)c.setAttribute('aria-pressed',c===b);drawWorld();$('side').scrollIntoView({block:'nearest'})}},
       el('b',{textContent:w.title}),el('span',{textContent:light(w.far)}),mini(runesOf(w.code)),
-      el('small',{textContent:[said('star',v.star)+'色恒星',said('biome',v.biome),v.size===3?'卫星':said('size',v.size)+'行星',v.water?'有水':'没有水',...v.ring?['有星环']:[],'哨兵'+said('guard',v.guard),v.storm?said('storm',v.storm)+'有风暴':'没有风暴',w.kinds.map(name).join('、')].join('，')}))
+      el('small',{textContent:[said('star',v.star)+'色恒星',said('biome',v.biome),'地貌'+said('land',v.land),v.size===3?'卫星':said('size',v.size)+'行星',v.water?'有水':'没有水',...v.ring?['有星环']:[],'哨兵'+said('guard',v.guard),v.storm?said('storm',v.storm)+'有风暴':'没有风暴',w.kinds.map(name).join('、')].join('，')}))
     b.setAttribute('aria-pressed',seekGoal===w);box.append(b)}
   if(seekJump&&box.firstChild){seekJump=false;m.scrollTo({top:box.offsetTop-m.offsetTop-$('seekBar').offsetHeight-10})}
 }
