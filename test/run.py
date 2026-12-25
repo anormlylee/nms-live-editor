@@ -316,6 +316,15 @@ try:
     foam = lambda g: mix(int(g[0], 16), 13) % 4 if g[3][7] else 0
     r, wet = seek({"foam": "1,3"}, 30); ok("找行星：按发光浪花筛，没有水的不算", wet and all(g[3][7] == 1 and g[3][16] in (1, 3) and g[3][16] == foam(g) for g in wet) and all(g[3][16] == foam(g) for g in got), wet[:2])
     ok("找行星：带名字和产物", got[0][2].startswith("World ") and got[0][5] == ["EX_YELLOW", "CAVE1", "ASTEROID1", "GAS3", "OXYGEN"], got[0])
+    r, got = seek({"enough": "1", "biome": "3", "storm": "0,1", "water": "1"}, 1); seen = [w[1] for w in here[:r["planets"]]]
+    ok("找行星：找够自己选的颗数就停，并如实统计每个条件", r["full"] and not r["on"] and 1 <= len(got) <= 4 and r["sample"] == r["planets"] <= len(here) and r["fit"] == {"biome": sum(v[1] == 3 for v in seen), "storm": sum(v[6] < 2 for v in seen), "water": sum(v[7] for v in seen)}, (r, len(got)))
+    r = call({"more": 1, "enough": "3"}); end = time.time() + 5
+    while r["on"] and time.time() < end: time.sleep(.03); r = call({}, "GET")
+    ok("找行星：接着找时可以改颗数", r["full"] and len(got) + 3 <= r["total"] <= len(got) + 6, r)
+    r, got = seek({"water": "0", "sea": "0", "size": "1"}, 1, 1.5); ok("找行星：指出从不同时出现的条件", not got and r["clash"] == [["water", "sea"]] and r["sample"] > 300, r)
+    r, got = seek({"star": "0,1,2,3", "biome": "14"}, 1, 1.5); ok("找行星：指出一颗都不符合的条件", not got and r["fit"]["biome"] == 0 and r["fit"]["star"] == r["sample"] > 300 and not r["clash"], r)
+    for n in ("0", "1001", "x"): ok(f"找行星：拒绝颗数 {n}", "1 到 1000" in call({"start": 1, "enough": n}).get("error", ""))
+    call({"start": 1, "biome": "9", "size": "4"})
     r = call({"stop": 1}); a = call({}, "GET"); time.sleep(.2); b = call({}, "GET"); ok("找行星：能停止", not r["on"] and a["systems"] == b["systems"], (a, b))
     r = call({"more": 1}); time.sleep(.2); b = call({}, "GET"); ok("找行星：停了能接着找", r["on"] and b["systems"] > a["systems"] and b["id"] == a["id"], b)
     def rate(): f = lambda: json.loads(http("/api/status")[1])["frames"]; a = f(); time.sleep(.5); return f() - a

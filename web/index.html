@@ -57,7 +57,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .pad{display:grid;grid-template-columns:repeat(8,minmax(0,56px));gap:6px;width:100%}.pad button{padding:7px}.ask .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ask input.wide{width:13em}
 .mini{display:inline-flex;gap:3px;vertical-align:middle;color:var(--text)}.mini .rune{width:20px}aside .mini{flex-wrap:wrap}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
-.fold{width:100%}.fold summary{cursor:pointer;color:var(--dim);font-size:13px}.fold[open] summary{margin-bottom:10px}.fold>div{display:flex;flex-direction:column;gap:10px}
+#seekBar .warn{color:var(--hot)}#seekBar .line label{gap:6px;color:var(--dim);font-size:13px}
 .dot{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #fff4;vertical-align:-1px;margin-right:6px}
 #seekBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#seekBar p{margin:0;max-width:none}
 #seekList{display:flex;flex-direction:column;gap:4px;margin-top:10px}.world{display:flex;flex-wrap:wrap;gap:2px 14px;text-align:left;background:var(--pane)}.world b{font-weight:600}.world .mini{margin-left:auto}.world small{flex-basis:100%;color:var(--dim)}.world[aria-pressed=true]{border-color:var(--hot)}
@@ -295,9 +295,9 @@ const SEEK=[
   ['rainbow','彩虹',list('一直有','偶尔','风暴时','没有')],
   ['filter','画面滤镜',named({0:'默认',2:'冰冻',4:'有毒',6:'辐射',8:'灼热',9:'灼热风暴',10:'贫瘠',12:'怪异一',13:'怪异二',14:'怪异三',15:'怪异四',16:'怪异五',17:'怪异六',18:'怪异七',19:'怪异八',20:'复古',27:'绿色',42:'鲜艳',43:'鲜艳明亮',44:'鲜艳暖色',45:'复古明亮',51:'秋色',57:'局部彩色二',58:'局部彩色三',59:'负片',60:'浓褐色',61:'过度曝光',62:'强烈双色',63:'双色',64:'浓烈',65:'品红',66:'紫罗兰',67:'青色',68:'绿调',69:'琥珀调',70:'红色',71:'色相偏移一',72:'色相偏移二',73:'色相偏移三',74:'色相偏移四',75:'暖色条纹',76:'复古封面一',77:'复古封面二',78:'复古封面三',79:'复古封面四',80:'复古封面五',81:'复古封面六',82:'复古封面七',83:'腐化哨兵'})],
   ['sky','天空',TINT],['sea','水面',TINT],['grass','草',TINT],['leaf','树叶',TINT],['sand','沙地',TINT],
-  ['foam','岸边浪花发光',[[[1],'常亮'],[[2],'脉动'],[[3],'只在夜里'],[[0],'不发光']]]]
+  ['foam','海岸（岸边浪花发光）',[[[1],'常亮'],[[2],'脉动'],[[3],'只在夜里'],[[0],'不发光']]]]
 const ROW=Object.fromEntries(SEEK.map(([k,t,o],n)=>[k,{n,t,o}])),said=(k,v)=>ROW[k].o.find(o=>o[0].includes(v))?.[1]||`其他（${v}）`
-let look={away:false,from:'',open:[]},seek=null,seekHits=[],seekGoal=null,seekBusy=false,seekSay='',seekAt=0,seekJump=false
+let look={away:false,from:'',enough:10},seek=null,seekHits=[],seekGoal=null,seekBusy=false,seekSay='',seekAt=0,seekJump=false,pace=null
 try{look={...look,...JSON.parse(localStorage.seek||'{}')}}catch{}
 const saveLook=()=>{try{localStorage.seek=JSON.stringify(look)}catch{}}
 const hue=c=>'#'+c.toString(16).padStart(6,'0'),light=n=>n<1?'同一星区':`约 ${Math.round(n).toLocaleString('en-US')} 光年`
@@ -309,13 +309,15 @@ async function askSeek(q,method){
   seekBusy=false;seekAt=Date.now()
   if(!r.ok){seekSay=r.error;if(!method)seek=null}
   else{seekSay='';if(r.id!==seek?.id){seekHits=[];seekGoal=null}seek=r;if(r.id)seekHits.push(...r.list.map(world).slice(0,Math.max(0,r.total-seekHits.length)))}
+  if(!r.ok||!r.on||r.wait)pace=null;else if(pace?.id!==r.id)pace={id:r.id,at:seekAt,n:r.planets}
   if(group==='seek'){drawSeek();drawWorld()}
 }
 // 正在找的时候，换到别的页面或切到后台也要偶尔问一声：模块长时间没人问就会先歇着，不白占游戏的时间
 function pollSeek(now){if(!state||!now&&!seek?.on&&group!=='seek')return;if(now||Date.now()-seekAt>(group==='seek'&&!document.hidden?seek?.on?900:4000:8000))askSeek({})}
 function startSeek(){
   if(look.away&&look.from.length<12){seekSay=`还差 ${12-look.from.length} 个符文。`;return drawSeek()}
-  const q=look.away?{from:look.from}:{};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
+  if(contrary())return
+  const q={enough:look.enough,...look.away?{from:look.from}:{}};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
   seekJump=true;askSeek({...q,start:1},'POST')
 }
 function seekChips([key,label,opts]){
@@ -323,31 +325,56 @@ function seekChips([key,label,opts]){
     const b=el('button',{onclick(){const now=look[key]||[];look[key]=now.includes(v[0])?now.filter(n=>!v.includes(n)):[...now,...v];b.setAttribute('aria-pressed',look[key].includes(v[0]));saveLook();chosen()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t)
     b.setAttribute('aria-pressed',!!look[key]?.includes(v[0]));return b}))
 }
+// 按游戏规则不可能同时成立的条件。返回 [原因, 建议去掉的条件]
+function contrary(){
+  const only=(k,...v)=>look[k]?.length&&look[k].every(n=>v.includes(n)),label=k=>`“${ROW[k].t}：${ROW[k].o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}”`
+  const purple=['star','biome','size'].find(k=>only(k,...{star:[4],biome:[14,15],size:[4]}[k])),plain=only('star',0,1,2,3)?'star':only('ring',1)?'ring':''
+  if(purple&&plain)return[purple==='star'&&plain==='ring'?'紫色星系里的行星按游戏规则都没有星环。':`${label(purple)}只在紫色星系里有，${plain==='ring'?'而紫色星系里的行星按游戏规则都没有星环':`与${label(plain)}矛盾`}。`,plain]
+  if(only('size',3)&&only('ring',1))return['卫星按游戏规则没有星环。','ring']
+  const wet=['sea','foam'].find(k=>look[k]?.length);if(only('water',0)&&wet)return[`没有水的行星谈不上${label(wet)}。`,wet]
+}
+function rough(s){return s<60?'不到 1 分钟':s<5400?`约 ${Math.round(s/60)} 分钟`:s<172800?`约 ${Math.round(s/3600)} 小时`:'两天以上'}
+// 搜索时说清条件有多苛刻：哪些从没出现过、大约多少颗里有一颗、找下一颗要多久
+function odds(s){
+  if(!(s?.sample>=2000))return''
+  const near='头 '+s.sample.toLocaleString('en-US')+' 颗里',t=k=>`“${ROW[k].t}”`,none=Object.keys(s.fit).filter(k=>!s.fit[k])
+  if(s.total<5){
+    if(none.length)return`${near}没有一颗符合${none.map(t).join('、')}，可能极其稀有，也可能不存在。建议放宽。`
+    if(s.clash.length)return`${near}${s.clash.map(([a,b])=>`${t(a)}和${t(b)}`).join('，')}从没同时出现过，很可能互相矛盾。建议去掉其中一个。`
+  }
+  const fits=Object.entries(s.fit),p=s.total>=5?s.total/s.planets:fits.reduce((v,[,n])=>v*n/s.sample,1),hard=fits.sort((a,b)=>a[1]-b[1])[0],pass=pace?(seekAt-pace.at)/1000:0,speed=pass>2?(s.planets-pace.n)/pass:0
+  const rare=1/p;if(rare<50)return''
+  if(!s.total&&s.planets>rare*5)return`单看每个条件，早该碰到 ${Math.floor(s.planets/rare)} 颗左右，却一颗都没有，这几项搭配在一起很可能不存在。建议先去掉${t(hard[0])}试试。`
+  return`${s.total>=5?'平均':'粗略估计'}每 ${Number(rare.toPrecision(2)).toLocaleString('en-US')} 颗里有 1 颗${speed&&s.on?`，找下一颗${rough(rare/speed)}`:''}。最苛刻的是${t(hard[0])}，单看这项只有 ${Number((hard[1]/s.sample*100).toPrecision(2))}% 符合。`
+}
 function chosen(){   // 一句话说清现在选了什么
   const t=SEEK.filter(([k])=>look[k]?.length).map(([k,label,o])=>`${label}：${o.filter(([v])=>look[k].includes(v[0])).map(v=>v[1]).join('或')}`)
   if($('seekPick'))$('seekPick').textContent=t.length?t.join('；')+'。':'还没有选条件，会把附近的行星全部列出来。'
+  const bad=contrary();if($('seekBad')){$('seekBad').hidden=!bad;$('seekGo').disabled=!!bad;if(bad)$('seekBad').replaceChildren(bad[0]+'这组条件找不到任何行星。 ',el('button',{textContent:`去掉“${ROW[bad[1]].t}”`,onclick(){delete look[bad[1]];saveLook();$('main').shown='';drawSeek()}}))}
 }
+const more=()=>seek?.full?`再找 ${look.enough} 颗`:'接着找'
 function drawSeek(){
   const m=$('main'),key='seek'+look.away
   if(!$('seekSay')||m.shown!==key){
     m.shown=key
-    const row=k=>seekChips(SEEK[ROW[k].n]),fold=(t,...k)=>{const d=el('details',{className:'fold',open:look.open.includes(t)||k.some(n=>look[n]?.length)},el('summary',{textContent:t}),el('div',{},...k.map(row)));d.ontoggle=()=>{look.open=look.open.filter(v=>v!==t).concat(d.open?t:[]);saveLook()};return d}
+    const row=k=>seekChips(SEEK[ROW[k].n])
     const pick=el('div',{className:'pick2',role:'group',ariaLabel:'从哪里开始找'},...[[false,'从我所在的星系开始'],[true,'用符文指定起点']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){look.away=v;seekSay='';saveLook();drawSeek()}});b.setAttribute('aria-pressed',look.away===v);return b}))
+    const goal=el('select',{onchange(){look.enough=+goal.value;saveLook();$('seekMore').textContent=more()}},...[1,10,100,1000].map(n=>el('option',{value:n,textContent:n})));goal.value=look.enough
     m.replaceChildren(el('h2',{textContent:'找行星'}),
       el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
       el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有，星环则只有别的星系才有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
-      el('section',{className:'ask'},row('biome'),row('size'),row('water'),row('foam'),row('ring'),fold('地形和地貌','relief','sub')),
-      el('section',{className:'ask'},row('guard'),row('storm'),row('rainbow'),fold('画面滤镜','filter')),
-      el('section',{className:'ask'},fold('颜色','sky','sea','grass','leaf','sand')),
-      el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){askSeek({more:1},'POST')}}),
-        el('button',{textContent:'清除条件',onclick(){for(const[k]of SEEK)delete look[k];saveLook();m.shown='';drawSeek()}})),el('p',{id:'seekSay',className:'empty',role:'status'})),
+      el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','sub','size','relief','ring'].map(row)),
+      el('section',{className:'ask'},el('h3',{textContent:'环境'}),...['water','foam','storm','guard','rainbow'].map(row)),
+      el('section',{className:'ask'},el('h3',{textContent:'外观'}),...['sky','sea','grass','leaf','sand','filter'].map(row)),
+      el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('p',{id:'seekBad',className:'warn',role:'alert',hidden:true}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){pace=null;askSeek({more:1,enough:look.enough},'POST')}}),
+        el('button',{textContent:'清除条件',onclick(){for(const[k]of SEEK)delete look[k];saveLook();m.shown='';drawSeek()}}),el('label',{},'找到',goal,'颗就停')),el('p',{id:'seekSay',className:'empty',role:'status'})),
       el('div',{id:'seekList'}))
     chosen()
   }
   const s=seek,ran=!!s?.id
-  $('seekGo').textContent=ran?'按这些条件重新找':'开始找';$('seekStop').hidden=!s?.on;$('seekMore').hidden=!ran||s.on||!!s.problem;$('seekMore').textContent=s?.full?'再找 100 颗':'接着找'
+  $('seekGo').textContent=ran?'按这些条件重新找':'开始找';$('seekStop').hidden=!s?.on;$('seekMore').hidden=!ran||s.on||!!s.problem;$('seekMore').textContent=more()
   const done=ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系、${s.planets.toLocaleString('en-US')} 颗行星，找到 ${s.total} 颗，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`:''
-  $('seekSay').textContent=seekSay||(!ran?'每个分类里选多个是“任意一个”，不同分类要同时满足。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找。${done}`:`${s.full?'够 100 颗，先停下。':'已停止。'}${done}`)
+  $('seekSay').textContent=seekSay||(!ran?'每个分类里选多个是“任意一个”，不同分类要同时满足。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，找到一颗就列一颗，随时可以停。${done}${odds(s)}`:`${s.full?'找够了，先停下。':s.total?'已停止，找到的都在下面。':'已停止。'}${done}${odds(s)}`)
   const box=$('seekList');if(box.of!==s?.id){box.of=s?.id;box.replaceChildren()}
   for(const w of seekHits.slice(box.children.length)){
     const v=w.v,b=el('button',{className:'world',onclick(){seekGoal=w;for(const c of box.children)c.setAttribute('aria-pressed',c===b);drawWorld();$('side').scrollIntoView({block:'nearest'})}},
@@ -362,7 +389,7 @@ function drawWorld(){
   side.world=w;side.of='seek'
   if(!w)return side.replaceChildren(el('p',{textContent:'选好条件点“开始找”，会一边找一边列出来，找的时候可以照常玩。点一颗行星看详情。只读取游戏数据，不改动存档。'}))
   const code=runesOf(w.code),dot=(k,n)=>[el('i',{className:'dot',style:'background:'+hue(w.rgb[n])}),said(k,w.v[k])]
-  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['岸边浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
+  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['海岸浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
   side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),
     el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
     el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),

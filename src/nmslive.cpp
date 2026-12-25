@@ -1497,7 +1497,7 @@ struct Planet {
     uint32_t rgb[5];         // 天空、水、草、叶、沙
     RawId kinds[5];
 };
-static const int kSeekStep = 100, kSeekFar = 128;    // 一次最多找多少颗；最远找多少个星区
+static const int kSeekStep = 100, kSeekMost = 1000, kSeekFar = 128, kSample = 20000;   // 找到多少颗就停：默认、最多；最远找多少个星区；拿多少颗估算条件有多苛刻
 static const float kVoxelLight = 400;                // 一个星区约宽 400 光年
 static struct {
     bool on = false, full = false;
@@ -1505,11 +1505,12 @@ static struct {
     std::string problem, from;
     std::bitset<128> want[KEYS];
     uint64_t galaxy = 0, systems = 0, planets = 0, polled = 0;
-    int x = 0, y = 0, z = 0, shell = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
+    int x = 0, y = 0, z = 0, shell = 0, step = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
     struct Spot { int16_t x, y, z; float far; };
     std::vector<Spot> ring;
     size_t at = 0;
     std::vector<Planet> found;
+    int sampled = 0, both[KEYS][KEYS] = {};   // 头一批行星逐项统计：同时符合第 i、j 个条件的有几颗，i 等于 j 时就是单看这一个
     bool wants(Key k, int v) const { return want[k].none() || (v >= 0 && v < 128 && want[k][v]); }
 } gSeek;
 alignas(16) static char gMaker[kGeneratorSize], gPlanet[0x8000];   // 行星生成器的副本：随机数状态各用各的，不影响游戏自己生成
@@ -1579,6 +1580,17 @@ static bool confirm(char *sys, char *in, Planet &p) {
         if (e[0] != e[1]) return gSeek.problem = "算出的行星与游戏的结果对不上（第 " + std::to_string(&e - v + 1) + " 项），已停止", false;
     return true;
 }
+// 头一批行星把每个条件都算一遍，好知道哪个条件最苛刻、哪两个从不同时出现
+static bool tally(const Planet &p) {
+    bool all = true, in[KEYS];
+    for (int k = 0; k < KEYS; k++) {
+        in[k] = gSeek.want[k].any() && gSeek.wants(static_cast<Key>(k), p.v[k]) && (p.v[WATER] || (k != SEA && k != FOAM));
+        all &= in[k] || gSeek.want[k].none();
+    }
+    for (int i = 0; i < KEYS; i++) for (int j = i; in[i] && j < KEYS; j++) gSeek.both[i][j] += in[j];
+    gSeek.sampled++;
+    return all;
+}
 static void studySystem(char *sys, uint64_t system, float light) {
     static void *data = F.make().ptr;
     alignas(16) static char attributes[0x1000];
@@ -1608,7 +1620,8 @@ static void studySystem(char *sys, uint64_t system, float light) {
             if (!gSeek.problem.empty() || !confirm(sys, in, q)) return;
             gSeek.checks++;
         }
-        if (study(me, in, p, false) && confirm(sys, in, p)) gSeek.found.push_back(p);
+        const bool sample = gSeek.sampled < kSample;
+        if (study(me, in, p, sample) && (!sample || tally(p)) && confirm(sys, in, p)) gSeek.found.push_back(p);
     }
 }
 static void nextShell() {   // 到起点距离取整后相同的星区为一圈，圈内再从近到远
@@ -1663,7 +1676,16 @@ static std::string seekState(const Args &a) {
     char b[256];
     snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"full\":%s,\"systems\":%llu,\"planets\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", s.full ? "true" : "false",
              static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), (s.at && s.at <= s.ring.size() ? s.ring[s.at - 1].far : s.shell) * kVoxelLight, s.found.size());
-    std::string out = b + quote(s.on ? seekWait() : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
+    std::string out = b + quote(s.on ? seekWait() : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"sample\":" + std::to_string(s.sampled) + ",\"fit\":{";
+    std::string clash;
+    bool some = false;
+    for (int k = 0; k < KEYS; k++) {
+        if (s.want[k].none()) continue;
+        out += (some ? ",\"" : "\"") + std::string(kKeys[k]) + "\":" + std::to_string(s.both[k][k]), some = true;
+        for (int j = k + 1; j < KEYS; j++)   // 互不相干的话本该同时出现十次以上，却一次都没有
+            if (!s.both[k][j] && static_cast<double>(s.both[k][k]) * s.both[j][j] >= 10. * s.sampled && s.sampled) clash += (clash.empty() ? "[\"" : ",[\"") + std::string(kKeys[k]) + "\",\"" + kKeys[j] + "\"]";
+    }
+    out += "},\"clash\":[" + clash + "],\"list\":[";
     for (size_t i = from; i < s.found.size() && i < from + 200; i++) {
         const Planet &p = s.found[i];
         snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,", i > from ? "," : "", static_cast<unsigned long long>(p.code), p.light);
@@ -1682,9 +1704,12 @@ static std::string seekSet(const Args &a) {
     if (!gSeekProblem.empty()) return fail("与当前游戏版本不兼容，找行星已停用：" + gSeekProblem);
     if (a.count("stop")) { s.on = false; return seekState(a); }
     if (!playing()) return fail("还没有进入存档，或者正在加载");
+    auto enough = a.find("enough");
+    const int step = enough == a.end() ? s.id && a.count("more") ? s.step : kSeekStep : atoi(enough->second.c_str());
+    if (step < 1 || step > kSeekMost) return fail("找到几颗就停：请填 1 到 1000");
     if (a.count("more")) {
         if (!s.id || !s.problem.empty()) return fail("还没有开始找");
-        if (s.full) s.limit += kSeekStep;
+        s.step = step, s.limit = static_cast<int>(s.found.size()) + step;
         s.full = false, s.on = true;
         return seekState(a);
     }
@@ -1714,7 +1739,7 @@ static std::string seekSet(const Args &a) {
     if (last < 1 || !F.valid(base | static_cast<uint64_t>(last) << 40 | 1ull << 52, &fixed, true, true) || F.valid(base | static_cast<uint64_t>(last + 1) << 40 | 1ull << 52, &fixed, true, true)) return fail("起点星区的星系数量对不上，已停止");
     s = {.id = s.id};
     std::copy(want, want + KEYS, s.want);
-    s.id++, s.on = true, s.limit = kSeekStep, s.last = -1;
+    s.id++, s.on = true, s.step = s.limit = step, s.last = -1;
     s.galaxy = code >> 32 & 0xFF;
     s.x = static_cast<int32_t>(voxel << 20) >> 20, s.z = static_cast<int32_t>(voxel << 8) >> 20, s.y = static_cast<int8_t>(voxel >> 24);
     char b[16];
