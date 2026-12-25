@@ -289,7 +289,7 @@ void cGcPlanetGenerator::GenerateTerrainSetting(cGcPlanetData &d) { STEP(4); d.a
 void cGcPlanetGenerator::GenerateTerrain(cGcPlanetData &d) { STEP(4); d.at<float>(0x3178) = mix(me, 10) % 2 ? 30.f : 0.f; }
 void cGcPlanetGenerator::GenerateColourPalettes(cGcPlanetData &d) { STEP(2); for (int k : {0, 2, 7}) for (int c = 0; c < 3; c++) d.at<float>(k * 0x70 + c * 4) = (mix(me, 20 + k) >> (8 * c) & 255) / 255.f; }
 void cGcPlanetGenerator::GenerateSky(cGcPlanetData &d) { STEP(13); d.at<int>(0x1E34) = mix(me, 11) % 3; }
-void cGcPlanetGenerator::GenerateWater(cGcPlanetData &d, bool) { STEP(17); d.at<int>(0x3518) = mix(me, 12) % 3; }
+void cGcPlanetGenerator::GenerateWater(cGcPlanetData &d, bool) { STEP(17); d.at<int>(0x3518) = mix(me, 12) % 3; d.at<int>(0x351C) = mix(me, 13) % 4; }
 cTkVector3 cGcPlanetGenerator::DeriveWaterColour(int n) { return {{n == 0 ? 1.f : 0.f, n == 1 ? 1.f : 0.f, n == 2 ? 1.f : 0.f, 1}}; }
 void cGcWonderUtils::GenerateSystemAndPlanetDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &, int &, cGcPlanetGenerationWonderQuery &) {}
 void cGcPlanetGenerator::GenerateQueryInfo(PlanetGenerationQuery &q, cGcPlanetGenerationInputData const &in, unsigned long ua, bool) {

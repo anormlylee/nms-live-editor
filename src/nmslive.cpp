@@ -1388,7 +1388,7 @@ static struct {
 static std::string gSeekProblem = "还没检查";   // 非空时只停用找行星
 static const int kGeneratorSize = 0xC10, kPlanetData = 0x3AE0, kPurpleCount = 0x78, kPurpleStart = 0x7C, kStarColour = 0x6A0;
 enum { pRainbow = 0x1E40, pFilter = 0x1E44, pStorm = 0x1E48, pSky = 0x1E34, pTerrainSeed = 0x2AE0, pRings = 0x2020, pSea = 0x3178, pSeed = 0x3220, pContinents = 0x32B4, pBiome = 0x32B8, pSub = 0x32BC,
-       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pIndex = 0x353C, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
+       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pFoam = 0x351C, pIndex = 0x353C, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
 
 static uint32_t strWord(int reg, int base, int at) { return 0xB9000000 | static_cast<uint32_t>(at / 4) << 10 | base << 5 | reg; }   // str w寄存器, [x基址, #位置]
 static void checkSeek() {
@@ -1422,6 +1422,7 @@ static void checkSeek() {
     need(at(S.weather), 0x504, strWord(10, 20, pStorm), "风暴");
     need(at(S.sky), 0x178, strWord(15, 1, pSky), "天空");
     need(at(S.sky), 0x178, 0xF9400000 | 0x518 / 8 << 10 | 8, "天空颜色表");
+    need(at(S.water), 0x2D0, strWord(16, 19, pFoam), "浪花");
     need(at(S.seed), 0xD0, 0xB9400000 | pSeed / 4 << 10 | 1 << 5 | 10, "种子");
     need(at(S.voxel), 0x250, 0xFD000000 | kPurpleCount / 8 << 10 | 19 << 5, "紫色星系");
 }
@@ -1480,18 +1481,14 @@ static int family(uint32_t rgb) {
     if (hue < 112.1) return hue < 70 || light < .655 ? (hue < 97.5 ? 2 : 4) : 3;
     return hue < 129.6 ? 4 : hue < 172.5 ? 5 : hue < 228 ? 6 : hue < 283 ? 7 : 8;
 }
-static uint32_t toRGB(const V4 &c) {
+static uint32_t toRGB(const V4 &c, float scale = 1) {   // 直接用游戏里的原始数值，不做显示转换；上面的归类也是按原始数值定的
     uint32_t r = 0;
-    for (int i = 0; i < 3; i++) {
-        double v = std::max(0.f, std::min(1.f, c[i]));
-        v = v <= .0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - .055;
-        r = r << 8 | static_cast<uint32_t>(lround(v * 255));
-    }
+    for (int i = 0; i < 3; i++) r = r << 8 | static_cast<uint32_t>(lround(std::max(0.f, std::min(1.f, c[i] * scale)) * 255));
     return r;
 }
 
-enum Key { STAR, BIOME, SUB, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, KEYS };
-static const char *const kKeys[KEYS] = {"star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand"};
+enum Key { STAR, BIOME, SUB, SIZE, RELIEF, RING, STORM, WATER, GUARD, RAINBOW, FILTER, SKY, SEA, GRASS, LEAF, SAND, FOAM, KEYS };
+static const char *const kKeys[KEYS] = {"star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"};
 struct Planet {
     uint64_t code;
     float light;             // 离起点大约多少光年
@@ -1536,7 +1533,7 @@ static bool study(uint64_t code, char *in, Planet &p, bool full) {
     peek<int>(d, pIndex) = peek<int>(in, 0x3C);
     d[pPrime] = in[0x52], d[pRings] = in[0x4D], d[pContinents] = in[0x4C], d[pAbandoned] = in[0x4E], d[pEmpty] = in[0x4F], d[pGas] = in[0x50];
     auto pass = [&](Key k, int v) { p.v[k] = v; return full || gSeek.wants(k, v); };
-    auto paint = [&](Key k, const V4 &c) { p.rgb[k - SKY] = toRGB(c); return pass(k, family(p.rgb[k - SKY])); };
+    auto paint = [&](Key k, const V4 &c, float scale = 1) { p.rgb[k - SKY] = toRGB(c, scale); return pass(k, family(p.rgb[k - SKY])); };
     p.code = code;
     if (!pass(SIZE, peek<int>(d, pSize)) || !pass(RING, d[pRings] != 0)) return false;
     S.seed(g, d, 0);
@@ -1564,8 +1561,10 @@ static bool study(uint64_t code, char *in, Planet &p, bool full) {
     if (!pass(RELIEF, peek<int>(d, pRelief)) || !pass(WATER, peek<float>(d, pSea) > 0)) return false;
     S.seed(g, d, 17);
     S.water(g, d, false);
-    if (!paint(SEA, S.waterColour(g, peek<int>(d, pWater)))) return false;
-    return p.v[WATER] || full || gSeek.want[SEA].none();   // 没有水的行星不算有水色
+    const V4 sea = S.waterColour(g, peek<int>(d, pWater));   // 原始水色很暗，按比例提亮到最亮的分量为 0.8 再归类
+    const float most = std::max(sea[0], std::max(sea[1], sea[2]));
+    if (!paint(SEA, sea, most > 0 ? .8f / most : 1) || !pass(FOAM, p.v[WATER] ? peek<int>(d, pFoam) : 0)) return false;
+    return p.v[WATER] || full || (gSeek.want[SEA].none() && gSeek.want[FOAM].none());   // 没有水的行星不算有水色和浪花
 }
 // 与游戏完整算出的结果核对，顺便取名字和产物
 static bool confirm(char *sys, char *in, Planet &p) {

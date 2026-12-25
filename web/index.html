@@ -287,14 +287,15 @@ const SEEK=[
   ['biome','生态',named({0:'繁茂',1:'有毒',2:'灼热',3:'辐射',4:'冰冻',5:'贫瘠',6:'死寂',7:'怪异',8:'单色红',9:'单色绿',10:'单色蓝',12:'沼泽',13:'熔岩',14:'水世界',15:'气态巨行星'})],
   ['sub','地貌类型',named({1:'标准',2:'高品质',3:'奇特结构',4:'光束',5:'六边形',6:'方块',7:'气泡',8:'碎片',9:'等高线',10:'贝壳',11:'骨刺',12:'线框',13:'水培花园',14:'巨型植物',15:'巨型丛林',16:'巨型圆环',17:'巨型岩石',18:'巨型焦土',19:'巨型毒菌',20:'变体一',21:'变体二',22:'变体三',23:'变体四',24:'虫害',25:'沼泽',26:'熔岩',27:'新版地貌',28:'重制一',29:'重制二',30:'重制三',31:'重制四'})],
   ['size','大小',list('大','中','小','卫星','巨型')],
-  ['relief','地形',['空中浮岛','大峡谷','山脉沟壑','巨型拱门','异形','陨石坑','洞穴','高山','莲叶平台','荒漠'].map((t,k)=>[[k,k+11,k+21],t]).concat([[[10],'水世界']])],
+  ['relief','地形',['空中浮岛','大峡谷','山脉沟壑','巨型拱门','异形','陨石坑','洞穴','高山','莲叶平台','荒漠'].map((t,k)=>[[k,k+11,k+21],t])],
   ['ring','星环',[[[1],'有'],[[0],'没有']]],
   ['storm','风暴',list('没有','偶尔','频繁','一直')],
   ['water','水',[[[1],'有'],[[0],'没有']]],
   ['guard','哨兵',list('稀少','普通','激进','腐化')],
   ['rainbow','彩虹',list('一直有','偶尔','风暴时','没有')],
-  ['filter','画面滤镜',named({0:'默认',2:'冰冻',4:'有毒',6:'辐射',8:'灼热',9:'灼热风暴',10:'贫瘠',12:'怪异一',13:'怪异二',14:'怪异三',15:'怪异四',16:'怪异五',17:'怪异六',18:'怪异七',19:'怪异八',20:'复古',27:'绿色',42:'鲜艳',43:'鲜艳明亮',44:'鲜艳暖色',45:'复古明亮',51:'秋色',57:'局部彩色一',58:'局部彩色二',59:'局部彩色三',60:'负片',61:'浓褐色',62:'过度曝光',63:'强烈双色',64:'双色',69:'绿调',70:'琥珀调',71:'色相偏移一',72:'色相偏移二',73:'色相偏移三',74:'色相偏移四',75:'暖色条纹',76:'复古封面一',77:'复古封面二',78:'复古封面三',79:'复古封面四',80:'复古封面五',81:'复古封面六',82:'复古封面七',83:'腐化哨兵'})],
-  ['sky','天空',TINT],['sea','水面',TINT],['grass','草',TINT],['leaf','树叶',TINT],['sand','沙地',TINT]]
+  ['filter','画面滤镜',named({0:'默认',2:'冰冻',4:'有毒',6:'辐射',8:'灼热',9:'灼热风暴',10:'贫瘠',12:'怪异一',13:'怪异二',14:'怪异三',15:'怪异四',16:'怪异五',17:'怪异六',18:'怪异七',19:'怪异八',20:'复古',27:'绿色',42:'鲜艳',43:'鲜艳明亮',44:'鲜艳暖色',45:'复古明亮',51:'秋色',57:'局部彩色二',58:'局部彩色三',59:'负片',60:'浓褐色',61:'过度曝光',62:'强烈双色',63:'双色',64:'浓烈',65:'品红',66:'紫罗兰',67:'青色',68:'绿调',69:'琥珀调',70:'红色',71:'色相偏移一',72:'色相偏移二',73:'色相偏移三',74:'色相偏移四',75:'暖色条纹',76:'复古封面一',77:'复古封面二',78:'复古封面三',79:'复古封面四',80:'复古封面五',81:'复古封面六',82:'复古封面七',83:'腐化哨兵'})],
+  ['sky','天空',TINT],['sea','水面',TINT],['grass','草',TINT],['leaf','树叶',TINT],['sand','沙地',TINT],
+  ['foam','岸边浪花发光',[[[1],'常亮'],[[2],'脉动'],[[3],'只在夜里'],[[0],'不发光']]]]
 const ROW=Object.fromEntries(SEEK.map(([k,t,o],n)=>[k,{n,t,o}])),said=(k,v)=>ROW[k].o.find(o=>o[0].includes(v))?.[1]||`其他（${v}）`
 let look={away:false,from:'',open:[]},seek=null,seekHits=[],seekGoal=null,seekBusy=false,seekSay='',seekAt=0,seekJump=false
 try{look={...look,...JSON.parse(localStorage.seek||'{}')}}catch{}
@@ -334,8 +335,8 @@ function drawSeek(){
     const pick=el('div',{className:'pick2',role:'group',ariaLabel:'从哪里开始找'},...[[false,'从我所在的星系开始'],[true,'用符文指定起点']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){look.away=v;seekSay='';saveLook();drawSeek()}});b.setAttribute('aria-pressed',look.away===v);return b}))
     m.replaceChildren(el('h2',{textContent:'找行星'}),
       el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
-      el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
-      el('section',{className:'ask'},row('biome'),row('size'),row('water'),row('ring'),fold('地形和地貌','relief','sub')),
+      el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有，星环则只有别的星系才有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
+      el('section',{className:'ask'},row('biome'),row('size'),row('water'),row('foam'),row('ring'),fold('地形和地貌','relief','sub')),
       el('section',{className:'ask'},row('guard'),row('storm'),row('rainbow'),fold('画面滤镜','filter')),
       el('section',{className:'ask'},fold('颜色','sky','sea','grass','leaf','sand')),
       el('section',{id:'seekBar',className:'ask'},el('p',{id:'seekPick',className:'empty'}),el('div',{className:'line'},el('button',{id:'seekGo',className:'go',onclick:startSeek}),el('button',{id:'seekStop',textContent:'停止',onclick(){askSeek({stop:1},'POST')}}),el('button',{id:'seekMore',onclick(){askSeek({more:1},'POST')}}),
@@ -361,7 +362,7 @@ function drawWorld(){
   side.world=w;side.of='seek'
   if(!w)return side.replaceChildren(el('p',{textContent:'选好条件点“开始找”，会一边找一边列出来，找的时候可以照常玩。点一颗行星看详情。只读取游戏数据，不改动存档。'}))
   const code=runesOf(w.code),dot=(k,n)=>[el('i',{className:'dot',style:'background:'+hue(w.rgb[n])}),said(k,w.v[k])]
-  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
+  const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['岸边浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
   side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),
     el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
     el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),

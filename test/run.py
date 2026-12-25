@@ -290,7 +290,7 @@ try:
         r = call({"start": 1, **q}); end = time.time() + wait; got = r.get("list", [])
         while r["ok"] and r["on"] and len(got) < enough and time.time() < end: time.sleep(.03); r = call({"since": len(got), "id": r["id"]}, "GET"); got += r["list"]
         return r, got
-    KEYS = ["star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand"]
+    KEYS = ["star", "biome", "sub", "size", "relief", "ring", "storm", "water", "guard", "rainbow", "filter", "sky", "sea", "grass", "leaf", "sand", "foam"]
     def truth(v, n):   # 某星区第 n 号星系的四颗行星，颜色除外
         star = 4 if n >= 0x3E9 else (n * 7 + (v & 0xFF)) % 4
         for i in range(1, 5):
@@ -312,7 +312,9 @@ try:
     def around(g): v = int(g[0], 16) & 0xFFFFFFFF; return v >> 24, v >> 12 & 0xFFF, v & 0xFFF
     ok("找行星：先看紧挨着的六个星区，接着找时不重复不遗漏", {around(g) for g in near} == {(1, 0x804, 0xD0E), (3, 0x804, 0xD0E), (2, 0x803, 0xD0E), (2, 0x805, 0xD0E), (2, 0x804, 0xD0D), (2, 0x804, 0xD0F)} and len({g[0] for g in got}) == len(got) and len(near) == 120, ({around(g) for g in near}, len(near)))
     r, got = seek({"star": "0", "sea": "0", "sky": "2,3,5,7"}, 30)
-    ok("找行星：颜色按色系筛，没有水的不算有水色", got and all(g[3][12] == 0 and g[3][7] == 1 and g[4][1] == 0xFF0000 and g[3][11] in (2, 3, 5, 7) for g in got), got[:2])
+    ok("找行星：颜色按色系筛，没有水的不算有水色", got and all(g[3][12] == 0 and g[3][7] == 1 and g[4][1] == 0xCC0000 and g[3][11] in (2, 3, 5, 7) for g in got), got[:2])
+    foam = lambda g: mix(int(g[0], 16), 13) % 4 if g[3][7] else 0
+    r, wet = seek({"foam": "1,3"}, 30); ok("找行星：按发光浪花筛，没有水的不算", wet and all(g[3][7] == 1 and g[3][16] in (1, 3) and g[3][16] == foam(g) for g in wet) and all(g[3][16] == foam(g) for g in got), wet[:2])
     ok("找行星：带名字和产物", got[0][2].startswith("World ") and got[0][5] == ["EX_YELLOW", "CAVE1", "ASTEROID1", "GAS3", "OXYGEN"], got[0])
     r = call({"stop": 1}); a = call({}, "GET"); time.sleep(.2); b = call({}, "GET"); ok("找行星：能停止", not r["on"] and a["systems"] == b["systems"], (a, b))
     r = call({"more": 1}); time.sleep(.2); b = call({}, "GET"); ok("找行星：停了能接着找", r["on"] and b["systems"] > a["systems"] and b["id"] == a["id"], b)

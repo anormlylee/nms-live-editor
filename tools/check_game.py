@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as t:
                               ("_ZN18cGcPlanetGenerator17GenerateQueryInfoER21PlanetGenerationQueryRK28cGcPlanetGenerationInputDatamb", 0x10FC, (0x29102668, 0x3C888260, 0x3C898260, 0x3C8A8260))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); flost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
-    # 找行星：各生成步骤把彩虹、风暴、天空写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
+    # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
     slost = sorted(seek - sym.keys())
     if not slost:
         f = open(thin, "rb")
@@ -65,6 +65,7 @@ with tempfile.TemporaryDirectory() as t:
         for n, size, want in ((G + "14GenerateBasicsER13cGcPlanetDataiRKmb", 0x4EC, (st(8, 19, 0x3540),)),
                               (G + "15GenerateWeatherER13cGcPlanetDataim", 0x504, (st(8, 20, 0x1E40), st(10, 20, 0x1E48))),
                               (G + "11GenerateSkyER13cGcPlanetData", 0x178, (st(15, 1, 0x1E34), 0xF9400000 | 0x518 // 8 << 10 | 8)),
+                              (G + "13GenerateWaterER13cGcPlanetDatab", 0x2D0, (st(16, 19, 0x351C),)),
                               (G + "8ReseedToER13cGcPlanetData15eGenerationSeed", 0xD0, (0xB9400000 | 0x3220 // 4 << 10 | 1 << 5 | 10,)),
                               ("_ZN27cGcGalaxyAttributeGenerator13ClassifyVoxelERK26cGcGalacticVoxelCoordinateR28cGcGalaxyVoxelAttributesData", 0x250, (0xFD000000 | 0x78 // 8 << 10 | 19 << 5,))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); slost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
