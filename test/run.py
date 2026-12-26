@@ -350,6 +350,28 @@ try:
     call({"stop": 1})
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
+    # 建造互通：真读一遍模拟游戏里的建造表
+    def build(on=None): return json.loads(http("/api/build" + ("" if on is None else f"?on={on}"), "GET" if on is None else "POST", {} if on is None else {"X-NMS-Live": "1"})[1])
+    def table(): time.sleep(.1); return open(T + "/parts", "rb").read()
+    def part(d, i): d = d[i * 0x2B8:][:0x2B8]; return lambda at: int.from_bytes(d[at:at + 4], "little") if at < 0x28C else d[at]
+    WALL, CUBE, BOX, DECAL, GARAGE, HULL, PORTAL = range(7); raw = table(); r = build()
+    ok("建造互通：默认全关，查看不改动", r["ok"] and r["on"] == 0 and r["total"] == 8 and len(r["parts"]) == 6 and table() == raw, r)
+    r = build(1); d = table(); p_ = [part(d, i) for i in range(8)]
+    ok("建造互通：摆放地点放开，例外保留", r["on"] == 1 and all(p_[WALL](a) == 1 for a in (0x28C, 0x28D, 0x28F, 0x291, 0x294, 0x295, 0x297, 0x2A8, 0x2A9)) and p_[PORTAL](0x291) == part(raw, PORTAL)(0x291) and p_[GARAGE](0x28F) == 0 and p_[HULL](0x28D) == 0 and p_[HULL](0x28F) == 1 and p_[HULL](0x28E) == 1, r)
+    ok("建造互通：没打开的不动", all(p_[i](a) == part(raw, i)(a) for i in range(8) for a in (0x254, 0x270, 0x278, 0x290, 0x293, 0x296, 0x298, 0x29B, 0x29C, 0x2A5, 0x2AC)))
+    build(2); d = table(); ok("建造互通：缩放旋转，预制房间不缩放", [part(d, i)(0x29C) for i in (WALL, CUBE, BOX, DECAL)] == [1, 0, 0, 1] and part(d, CUBE)(0x29B) == 1 and part(d, WALL)(0x28F) == 0)
+    build(4); d = table(); text = lambda i, at: d[i * 0x2B8 + at:][:32].rstrip(b"\0")
+    ok("建造互通：换色换材质补上默认组，不覆盖自己的", part(d, WALL)(0x298) == part(d, WALL)(0x299) == 1 and text(WALL, 0x58) == b"COLOUR_DEFAULT" and text(CUBE, 0x58) == b"OWN_COLOUR" and text(WALL, 0x118) == b"MATERIAL_DEFAULT")
+    build(8); d = table(); most = lambda i: [part(d, i)(a) for a in (0x254, 0x25C, 0x270, 0x274, 0x278)]
+    ok("建造互通：取消上限，储物箱和舰体件保留", most(DECAL) == [0] * 5 and most(BOX)[:3] == [5] * 3 and most(HULL) == [5] * 5 and most(GARAGE) == [0, 0, 0, 0, 9], (most(DECAL), most(BOX), most(HULL), most(GARAGE)))
+    build(16); d = table(); ok("建造互通：拆除时保留装饰，贴花除外", part(d, WALL)(0x2A5) == part(d, WALL)(0x2AC) == 0 and part(d, DECAL)(0x2A5) == 1)
+    build(32); d = table(); ok("建造互通：空间站外部", part(d, WALL)(0x296) == 1 and part(d, PORTAL)(0x296) == 0 and part(d, WALL)(0x291) == 0)
+    build(63); used = [*range(0x58, 0x78), *range(0x118, 0x138), *range(0x254, 0x258), *range(0x25C, 0x260), *range(0x270, 0x27C), *range(0x28C, 0x2B0)]; d = table()
+    ok("建造互通：只碰该碰的位置", d != raw and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in used))
+    ok("建造互通：刷新页面能读到当前开关", build()["on"] == 63)
+    r = build(0); ok("建造互通：关闭后逐字节还原", r["on"] == 0 and table() == raw)
+    for n in ("-1", "64", "x", ""): ok(f"建造互通：拒绝开关值 {n or '空'}", "开关不对" in build(n).get("error", "") and table() == raw)
+    ok("没有面板标记不能改建造", http("/api/build?on=1", "POST")[0] == 403 and table() == raw)
     ok("没有面板标记不能改货币", http("/api/money?kind=0&value=1", "POST")[0] == 403 and wallet()[0] == 5)
     ok("没有面板标记不能修复", http("/api/repair?choice=5&sub=1&all=1", "POST")[0] == 403)
     ok("没有面板标记的修改被拒", http("/api/set?choice=0&sub=-1&x=0&y=0&id=FUEL1&amount=1", "POST")[0] == 403)
@@ -362,7 +384,7 @@ try:
     if not keep:
         p.terminate(); p.wait()
         time.sleep(1.1)
-        p = subprocess.Popen([inst + "/launch", exe], env={**env, "MOCK_NEWBIE": "1"}, stdout=subprocess.DEVNULL)
+        p = subprocess.Popen([inst + "/launch", exe], env={**env, "MOCK_NEWBIE": "1", "MOCK_ODD_PART": "1"}, stdout=subprocess.DEVNULL)
         for _ in range(100):
             try: g = json.loads(http("/api/state")[1]); break
             except OSError: time.sleep(.05)
@@ -370,6 +392,7 @@ try:
         r = post("set", 7, -1, 1, 0, id="CASING", amount=1)
         ok("没有货船时拒绝修改", r["error"] == "还没有货船", r)
         ok("没有货船时拒绝改贮藏箱", not post("set", 12, -1, 1, 0, id="CASING", amount=1)["ok"])
+        raw = open(T + "/parts", "rb").read(); r = build(63); ok("建造表认不出来时一个字节都不改", "认不出来" in r.get("error", "") and table() == raw, r)
         ok("没有载具时拒绝修改", not post("set", 10, 2, 1, 0, id="CASING", amount=1)["ok"])
 finally:
     if p.poll() is None: p.terminate(); p.wait()

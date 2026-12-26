@@ -9,7 +9,8 @@ chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}        
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
 far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPointerCreate|AttributesData11SetDefaults|WonderUtils|PlanetGenerator17GenerateQueryInfo", n)}   # 按符文查别的星球用的，对不上只停用这一项
 seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour|12GenerateInfo)", n)}   # 找行星用的，对不上只停用这一项
-names -= text | chat | hot | far | seek
+build = {n for n in names if re.search("cGcBaseBuilding|16BaseObjectLimits", n)}   # 基地建造互通用的，对不上只停用这一项
+names -= text | chat | hot | far | seek | build
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -18,7 +19,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot | far | seek: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot | far | seek | build: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -55,6 +56,16 @@ with tempfile.TemporaryDirectory() as t:
         for n, size, want in (("_ZN14cGcWonderUtils40GenerateSystemAndPlanetDataFromDiscoveryERKmR18cGcSolarSystemDataR28cGcGalaxyAttributesAtAddressRiR30cGcPlanetGenerationWonderQuery", 0x7C, (0x91548908, 0x912CC100, 0x52800B09, 0x5284300A)),
                               ("_ZN18cGcPlanetGenerator17GenerateQueryInfoER21PlanetGenerationQueryRK28cGcPlanetGenerationInputDatamb", 0x10FC, (0x29102668, 0x3C888260, 0x3C898260, 0x3C8A8260))):
             f.seek(sym[n]); w = array.array("I", f.read(size)); flost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
+        f.close()
+    # 基地建造互通：建造表的位置、条数、每条大小、默认配色材质，以及各项规则读的位置
+    blost = sorted(build - sym.keys())
+    if not blost:
+        f = open(thin, "rb")
+        for n, size, want in (("Manager9ConstructEv", 0x9B0, (0xF9403268, 0xF940E508, 0xB941D118, 0x5280571A, 0x394A6388, 0x394A6788, 0xF940ED09, 0xF940D509, 0xF8458D09, 0x91046388)),
+                              ("CanGenerallyBuildObject", 0x348, (0x394A3E89, 0x394A468F, 0x394A5289, 0x394A568A, 0x394A5A8B, 0x394A3691)), ("CheckPlacementAllowed", 0x11D8, (0x394A5D09, 0x394A3108)),
+                              ("CheckSurfacePlacementRules", 0x408, (0x394AA308, 0x394AA708)), ("UpdateLoadPlaceholder", 0x644, (0x394A7108,)), ("DeleteBaseBuildingObject", 0x270, (0x394AB117,)),
+                              ("UpdateLimits", 0x78C, (0xB9427828, 0xB9427428, 0x910972A9, 0x9109C2A8, 0x910952A8))):
+            f.seek(sym[next(k for k in build if n in k)]); w = array.array("I", f.read(size)); blost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
     slost = sorted(seek - sym.keys())
@@ -122,4 +133,5 @@ print("中文输入（聊天框）：" + ("兼容" if not tlost and not clost el
 print("找热点：" + ("兼容" if not hlost else "不兼容，会自动停用这一项：" + "、".join(hlost)))
 print("按符文查星球：" + ("兼容" if not hlost and not flost else "不兼容，会自动停用这一项：" + "、".join(flost or ["找热点那一项不兼容"])))
 print("找行星：" + ("兼容" if not hlost and not flost and not slost else "不兼容，会自动停用这一项：" + "、".join(slost or ["按符文查星球那一项不兼容"])))
+print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自动停用这一项：" + "、".join(blost)))
 sys.exit(not good)

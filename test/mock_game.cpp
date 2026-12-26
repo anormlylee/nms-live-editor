@@ -358,6 +358,47 @@ static void obey() {
         if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
         else if ((e->amount -= n) <= 0) inv->RemoveFromInventory({nullptr, c, s}, *e); }
     fclose(f); unlink(path.c_str()); }
+// 建造表：位置与真实游戏相同，内容自己编。每帧把几个部件的字段写到 parts 文件，测试读它
+struct cGcBaseBuildingEntry; struct cGcBaseBuildingObject; struct cGcBaseBuildingPlayerPlacement; struct cTkContactPoint; struct BaseIndex { int n; };
+namespace TkStd { template <int N> struct DefaultConfig; struct null_stack_buffer; template <class T, int N, class B> class tk_vector; template <class T, class C, class V> class TkVectorExtention; }
+struct cGcBaseBuildingManager {
+    struct sDeletedBaseObject;
+    char data[0x200];
+    __attribute__((visibility("default"))) static cGcBaseBuildingManager mBaseBuildingManager;
+    X void Construct(); X bool CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &); X bool CheckPlacementAllowed(cGcBaseBuildingPlayerPlacement &);
+    X bool CheckSurfacePlacementRules(cGcBaseBuildingPlayerPlacement &, const cTkContactPoint &) const;
+    X void DeleteBaseBuildingObject(cGcBaseBuildingObject *, TkStd::TkVectorExtention<sDeletedBaseObject, TkStd::DefaultConfig<-1>, TkStd::tk_vector<sDeletedBaseObject, -1, TkStd::null_stack_buffer>> &);
+};
+cGcBaseBuildingManager cGcBaseBuildingManager::mBaseBuildingManager;
+struct cGcBaseBuildingPlayerPlacement { X void UpdateLoadPlaceholder(); };
+struct BaseObjectLimits { X void UpdateLimits(const cGcBaseBuildingEntry *, const cTkBigPos &, BaseIndex); };
+void cGcBaseBuildingManager::Construct() {} bool cGcBaseBuildingManager::CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &) { return data[0]; }
+bool cGcBaseBuildingManager::CheckPlacementAllowed(cGcBaseBuildingPlayerPlacement &) { return data[0]; } bool cGcBaseBuildingManager::CheckSurfacePlacementRules(cGcBaseBuildingPlayerPlacement &, const cTkContactPoint &) const { return data[0]; }
+void cGcBaseBuildingManager::DeleteBaseBuildingObject(cGcBaseBuildingObject *, TkStd::TkVectorExtention<sDeletedBaseObject, TkStd::DefaultConfig<-1>, TkStd::tk_vector<sDeletedBaseObject, -1, TkStd::null_stack_buffer>> &) { data[0]++; }
+void cGcBaseBuildingPlayerPlacement::UpdateLoadPlaceholder() {} void BaseObjectLimits::UpdateLimits(const cGcBaseBuildingEntry *, const cTkBigPos &, BaseIndex) {}
+static const struct { const char *id, *group, *sub; bool hull; } kMadeParts[] = {{"T_WALL", "BASIC", "WALLS", 0}, {"CUBEROOM", "ROOMS", "ROOMSCUBE", 0}, {"S_CONTAINER1", "FREIGHT_LEGACY", "FREIGHTERLEGACY", 0},
+    {"DECAL_1", "WALL_ART", "WALLDECALS", 0}, {"GARAGE_B", "PLANET_TECH", "PLANETEXOCRAFT", 0}, {"B_COK_A", "BIGGS_CORE", "BIGGS_COCKPIT", 1}, {"TELEPORTER_F", "BASE_TECH", "TECHTEMINALS", 0}, {"NEW_PART", "", "", 0}};
+static const int kMade = sizeof kMadeParts / sizeof *kMadeParts;
+static char gMade[kMade][0x2B8];
+static void buildTable() {
+    static char table[0x200], groups[kMade][0x28], colours[0x20] = "COLOUR_DEFAULT", stuff[0x20] = "MATERIAL_DEFAULT";
+    for (int i = 0; i < kMade; i++) {
+        auto &k = kMadeParts[i]; char *p = gMade[i]; auto set = [&](int at, int v) { memcpy(p + at, &v, 4); };
+        for (int o = 0; o < 0x208; o++) p[o] = char(o * 7 + i);
+        strncpy(p + 0x208, k.id, 16); strncpy(groups[i], k.group, 16); strncpy(groups[i] + 0x10, k.sub, 16);
+        char *g = groups[i]; memcpy(p + 0x1E8, &g, 8); set(0x1F0, k.sub[0] ? 1 : 0);
+        memset(p + 0x58, 0, 0x20); memset(p + 0x118, 0, 0x20); if (i == 1) strcpy(p + 0x58, "OWN_COLOUR");
+        for (int at : {0x254, 0x25C, 0x270, 0x274, 0x278}) set(at, i ? 5 : 0);
+        p[0x28E] = k.hull; p[0x291] = i % 2; p[0x2AC] = 1; p[0x2A5] = 1; p[0x2AF] = 1; if (i == 7) p[0x2AF] = getenv("MOCK_ODD_PART") ? 9 : 1;
+    }
+    auto list = [&](int at, void *p, int n) { memcpy(table + at, &p, 8); memcpy(table + at + 8, &n, 4); };
+    list(0x1C8, gMade, kMade); list(0x1D8, colours, 1); list(0x1A8, stuff, 1);
+    char *t = table; memcpy(cGcBaseBuildingManager::mBaseBuildingManager.data + 0x60, &t, 8);
+}
+static void showParts() {
+    static char seen[sizeof gMade]; if (!memcmp(seen, gMade, sizeof seen)) return; memcpy(seen, gMade, sizeof seen);
+    std::string to = std::string(getenv("HOME") ?: ".") + "/parts"; FILE *f = fopen((to + "~").c_str(), "wb"); if (f) { fwrite(gMade, 1, sizeof gMade, f); fclose(f); rename((to + "~").c_str(), to.c_str()); }
+}
 int main(int argc, char **argv) {
     for (int i = 0; i < argc; i++) printf("参数[%d]=%s\n", i, argv[i]);
     printf("附加库=%s\n", getenv("DYLD_INSERT_LIBRARIES") ?: ""); fflush(stdout);
@@ -365,7 +406,7 @@ int main(int argc, char **argv) {
     gApplication.data = gs; gApplication.state = &playState;
     static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
-    solar();
+    solar(); buildTable();
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
     for (auto &r : S) for (auto &s : r) init(s);
     for (auto &s : T) init(s);
@@ -385,5 +426,5 @@ int main(int argc, char **argv) {
     delete gGone;   // 登记后又注销的输入组件，不该再收到结果
     cTkUserServiceSteam u{}; volatile int junk = 0;
     *reinterpret_cast<uint32_t *>(gInput + 0x1F0) = 4; *reinterpret_cast<uint32_t **>(gInput + 0x1F8) = gChars;
-    for (;;) { takeChars(); obey(); look(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
+    for (;;) { takeChars(); obey(); look(); showParts(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

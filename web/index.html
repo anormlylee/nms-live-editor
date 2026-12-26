@@ -61,6 +61,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .dot{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #fff4;vertical-align:-1px;margin-right:6px}
 #seekBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#seekBar p{margin:0;max-width:none}
 #seekList{display:flex;flex-direction:column;gap:4px;margin-top:10px}.world{display:flex;flex-wrap:wrap;gap:2px 14px;text-align:left;background:var(--pane)}.world b{font-weight:600}.world .mini{margin-left:auto}.world small{flex-basis:100%;color:var(--dim)}.world[aria-pressed=true]{border-color:var(--hot)}
+.switch{display:flex;gap:12px;align-items:flex-start;max-width:44em;padding:12px 0;border-top:1px solid var(--line);color:var(--text);font-size:14px;cursor:pointer}.switch input{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--hot)}.switch b{font-weight:600}.switch small{color:var(--dim);margin-left:8px}.switch span span{display:block;color:var(--dim);font-size:13px}
 .facts{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0}.facts dt{color:var(--dim)}.facts dd{margin:0}
 </style>
 </head>
@@ -93,7 +94,7 @@ function tree(){
   return[{id:'inventory',name:'物品&技术栏',kids:[...of('suit').map(leaf),...dir('ships','飞船',of('ship').map(leaf)),...dir('tools','多用途工具',of('tool').map(leaf)),
       ...dir('vehicles','载具',of('vehicle').map(g=>({...leaf(g),now:false}))),
       ...dir('freighters','货船',[...body.length?[{key:'freighter',name:'本体',stores:body}]:[],...boxes.length?[{key:'boxes',name:'贮藏箱',stores:boxes}]:[]])]},
-    ...state.money?[{key:'money',name:'货币'}]:[],{key:'seek',name:'找行星'},{key:'hot',name:'找热点'}]
+    ...state.money?[{key:'money',name:'货币'}]:[],{key:'build',name:'基地建造'},{key:'seek',name:'找行星'},{key:'hot',name:'找热点'}]
 }
 const pages=(t=tree())=>t.flatMap(n=>n.kids?pages(n.kids):[n])
 let shut=new Set;try{shut=new Set(JSON.parse(localStorage.shut||'[]'))}catch{}   // 收起的目录，刷新后仍记得
@@ -104,7 +105,7 @@ function drawNav(){
   navWas=sig;const focus=document.activeElement?.dataset?.nav
   const has=n=>n.key===group||!!n.kids?.some(has)
   const row=(n,d)=>{const id=n.key||n.id,open=!shut.has(id)
-    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot();if(id==='seek')pollSeek(true)}}},el('span',{textContent:n.name}))
+    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot();if(id==='build')askBuild();if(id==='seek')pollSeek(true)}}},el('span',{textContent:n.name}))
     b.dataset.nav=id;b.style.paddingLeft=8+d*14+'px'
     if(n.now&&/^(ship|tool)/.test(id))b.append(el('small',{textContent:'当前'}))
     if(!n.kids){b.className='leaf';if(id===group)b.setAttribute('aria-current','page');return el('li',{},b)}
@@ -129,6 +130,34 @@ async function setMoney(kind,value,box){
   let r;try{r=await(await fetch(`/api/money?${new URLSearchParams({kind,value})}`,{method:'POST',headers:{'X-NMS-Live':'1'}})).json()}catch{r={ok:false,error:'连不上游戏'}}
   busy=false;if(r.ok)box.value='';await poll(true)
   show(r.ok,r.ok?`${MONEY[kind]}已改为 ${r.value.toLocaleString('en-US')}`:r.error)
+}
+// 基地建造互通：每个开关对应模块里的一组规则，顺序要与 kBuildRules 的编号一致
+const BUILD=[['摆放地点互通','行星基地、货船、护卫舰舱内、空间站的部件可以混着用，水上水下、悬空都能放。驾驶舱这类舰体结构件不能当舱内装饰。'],
+  ['自由缩放和旋转','部件都能放大缩小、朝任意方向转。互相拼接的预制房间和走廊仍不能缩放。'],
+  ['都能换颜色和材质','原本固定颜色或材质的部件，也能用默认的几组颜色和材质。如果建造菜单里没出现选项，重新载入一次存档。'],
+  ['取消数量上限','装饰、贴花、精炼器等不再限数量。编号对应同一库存的储物箱、终端机、停机坪和舰体结构件保持原样；载具平台、信标等每个区域放宽到 9 个。整个基地的部件总数上限不变。'],
+  ['拆除时保留附着的装饰','拆掉墙或桌子时，附在上面的装饰不会跟着消失。贴花和海报除外。'],
+  ['空间站外部也能摆','只在空间站基地有用。打开后游戏画大型基地会更吃力，平时建议关着。']]
+let build=null,buildSay='',buildBusy=false
+async function askBuild(on){
+  if(buildBusy)return
+  buildBusy=true;let r
+  try{const a=await fetch('/api/build'+(on===undefined?'':'?on='+on),on===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}:await a.json()}catch{r={ok:false,error:'连不上游戏'}}
+  buildBusy=false
+  if(r.ok){build=r;buildSay=on===undefined?'':on?'已生效，回到游戏里打开建造菜单即可。':'已全部恢复原样。'}else{buildSay=r.error;if(on===undefined)build=null}
+  if(group==='build')drawBuild()
+}
+function drawBuild(){
+  const m=$('main')
+  if(!$('buildSay')){
+    const all=1<<5,box=(k)=>{const[t,d]=BUILD[k],i=el('input',{type:'checkbox',id:'build'+k,onchange(){askBuild(BUILD.reduce((a,_,n)=>a|($('build'+n).checked?1<<n:0),0))}})
+      return el('label',{className:'switch'},i,el('span',{},el('b',{textContent:t}),el('small',{id:'buildN'+k}),el('span',{textContent:d})))}
+    m.replaceChildren(el('h2',{textContent:'基地建造互通'}),el('div',{className:'bar'},el('button',{id:'buildAll',textContent:'打开前五项',onclick(){askBuild(all-1|(build?.on||0))}}),el('button',{id:'buildNone',textContent:'全部关闭',onclick(){askBuild(0)}})),
+      ...BUILD.map((_,k)=>box(k)),el('p',{id:'buildSay',className:'empty'}));$('buildSay').setAttribute('role','status')
+  }
+  BUILD.forEach((_,k)=>{const i=$('build'+k);i.checked=!!(build&&build.on>>k&1);i.disabled=!build;$('buildN'+k).textContent=build?`涉及 ${build.parts[k]} 种部件`:''})
+  $('buildAll').disabled=!build||(build.on&31)===31;$('buildNone').disabled=!build?.on
+  $('buildSay').textContent=buildSay||(build?'':'正在读取')
 }
 // 找热点：模块给出行星、玩家位置朝向和一定范围内的全部热点，筛选、组合和指路都在网页里算
 const POWER='POWER',FAR=60000
@@ -423,6 +452,7 @@ function drawWorld(){
     el('dl',{className:'facts'},...facts.flatMap(([t,...v])=>[el('dt',{textContent:t}),el('dd',{},...v)])))
 }
 function drawMain(){
+  if(group==='build')return drawBuild()
   if(group==='seek')return drawSeek()
   if(group==='hot')return drawHot()
   if(group==='money'&&state.money)return drawMoney()
@@ -453,6 +483,7 @@ function draw(){drawMain();drawNav()}
 function drawSide(){
   const side=$('side')
   side.of='';if(state&&group==='hot')return drawGuide()
+  if(state&&group==='build')return side.replaceChildren(el('p',{textContent:'打开后立刻生效，回到游戏里打开建造菜单就能用。这里只改运行中的游戏，不动游戏文件；重启游戏会全部恢复，要用时再打开。'}),el('p',{textContent:'已经摆下的东西会留在存档里，关掉开关也不会消失。部件放到原本不让放的地方，有的可能显示或功能不正常。'}))
   if(state&&group==='seek')return drawWorld()
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
@@ -527,8 +558,8 @@ async function poll(force){
   let r,t;try{t=await(await fetch('/api/state')).text();r=JSON.parse(t)}catch{r={ok:false,error:'连不上游戏。请从 Steam 启动游戏，启动后这里会自动恢复。'};t=r.error}
   $('link').className=r.ok?'on':'';$('link').textContent=r.ok?'已连接游戏':'未连接'
   if(t===last)return;last=t
-  if(!r.ok){state=null;sel=null;fits={};$('nav').replaceChildren();navWas='';$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
-  const mark=()=>sel&&at(sel)?.id+(broken(sel)?'!':'')+(locked(sel)?'锁':''),was=state&&mark();state=r;if(sel&&!store(sel))sel=null;draw()
+  if(!r.ok){state=null;build=null;buildSay='';sel=null;fits={};$('nav').replaceChildren();navWas='';$('main').replaceChildren(el('p',{className:'empty',textContent:r.error}));drawSide();return}
+  const mark=()=>sel&&at(sel)?.id+(broken(sel)?'!':'')+(locked(sel)?'锁':''),was=state&&mark(),back=!state;state=r;if(sel&&!store(sel))sel=null;draw();if(back&&group==='build')askBuild()
   const now=mark();if(!sel||was!==now)drawSide()   // 正在输入时，只有格子里的物品变了才重画右侧
 }
 fetch('/items.json').then(r=>r.json()).then(j=>{items=j;byId=new Map(j.map(i=>[i[0],i]));last='';poll()})

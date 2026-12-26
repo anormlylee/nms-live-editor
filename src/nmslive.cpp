@@ -2020,6 +2020,178 @@ static void textFrame() {   // 每帧执行，在游戏线程
     } else gTextIdle = 0;
 }
 
+// ---------------------------------------------------------------- 基地建造互通
+// 每种部件能摆在哪、能否缩放换色、数量上限，都写在游戏开局载入的建造表里，用到时直接读表，所以改表立刻生效。
+// 首次打开时留一份原表，每次都从原表算起，关掉就逐字节还原。只改内存，不动游戏文件，重启游戏即恢复。
+// 哪些部件要例外、大致放开到什么程度，参考了 Beyond Base Building 模组的取舍；规则是自己写的，没有用它的数据
+static char *gBuildManager;
+static std::string gBuildProblem = "还没检查";   // 非空时只停用建造互通
+static const int kBuildTable = 0x60, kParts = 0x1C8, kPartSize = 0x2B8, kPartId = 0x208, kPartGroups = 0x1E8, kPartGroupSize = 0x28;
+static const int kFirstFlag = 0x28C, kLastFlag = 0x2AF, kHull = 0x28E;   // 一排开关；kHull 表示护卫舰的舰体结构件
+static const int kColours = 0x1D8, kMaterials = 0x1A8, kPartColours = 0x58, kPartMaterials = 0x118;   // 默认配色组、默认材质组；部件自己的
+static const int kPlanetLimit = 0x274, kRegionLimit = 0x278;
+// keep 里是保持原样的部件：末尾带 * 表示这样开头的都算，@ 表示舰体结构件，# 后面是菜单里的小类
+struct BuildRule { int kind, at, size, value; const char *keep; };
+#define OUTPOST "SUMMON_GARAGE GARAGE_*"
+#define NUMBERED "S_CONTAINER* FRE_ROOM_STORE* B_WALL_CARG* NPC* FRE_ROOM_NPC* SET_LZ SET_LZ_SHIPBUIL SET_BYTEBEAT DECALPATH BUILDLANDINGPAD S_LANDINGZONE " \
+                 "CREATURE_FARM CREATURE_FEED POWERLINE_HIDER EXPD_CUBE_06 BLD_MINI_BIOFRI BLD_MAPTUBE GARAGE_FLOAT TELEPORTER_F @"
+static const BuildRule kBuildRules[] = {
+    {0, 0x291, 1, 1, "TELEPORTER_F U_MINIPORTAL_CV GARAGE_FREIGHT"},                       // 行星基地
+    {0, 0x28F, 1, 1, "BASE_FLAG BUILDBEACON MESSAGE " OUTPOST},                            // 货船
+    {0, 0x28D, 1, 1, "@ U_MINIPORTAL"},                                                    // 护卫舰舱内
+    {0, 0x295, 1, 1, "TELEPORTER_F FRE_ROOM_NPC* FRE_ROOM_FLEET FRE_ROOM_SCAN FRE_ROOM_TELEPO FRE_ROOM_VEHICL"},   // 空间站基地
+    {0, 0x294, 1, 1, "TELEPORTER_F"},                                                      // 空间站后区
+    {0, 0x28C, 1, 1, "GARAGE_SUB"}, {0, 0x297, 1, 1, "O2_HARVESTER"},                      // 水上、水下
+    {0, 0x2A8, 1, 1, "FRE_FACE_WALL FRE_FACE_DOOR_A"}, {0, 0x2A9, 1, 1, ""},               // 能放置、能悬空
+    {1, 0x29B, 1, 1, ""},                                                                  // 自由旋转
+    {1, 0x29C, 1, 1, "BASE_FLAG #ROOMSCUBE #ROOMSMAIN #ROOMSCORRIDORS #ROOMSDOORS #FRE_CORE S_CONTAINER* U_EXTRACTOR_S U_GASEXTRACTOR FOUNDATION"},   // 自由缩放
+    {2, 0x298, 1, 1, ""}, {2, 0x299, 1, 1, ""},                                            // 换颜色、换材质
+    {3, 0x270, 4, 0, NUMBERED}, {3, 0x25C, 4, 0, NUMBERED}, {3, 0x254, 4, 0, NUMBERED},    // 每个行星基地、货船、护卫舰的上限，0 是不限
+    {3, kPlanetLimit, 4, 0, "BUILDGASHARVEST BUILDSEAHARVEST MESSAGE @"},
+    {3, kRegionLimit, 4, 0, "BUILDHARVESTER BASECAPSULE O2_HARVESTER BUILDANTIMATTER @"},
+    {4, 0x2AC, 1, 0, ""}, {4, 0x2A5, 1, 0, "#WALLDECALS #WALLPOSTERS"},                    // 拆主体时不带走附着的装饰
+    {5, 0x296, 1, 1, "TELEPORTER_F"},                                                      // 空间站外面
+};
+static const int kBuildKinds = 6;
+static std::string gBuildBackup;             // 原表
+static char *gBuildFrom;                     // 原表是从哪里抄来的
+static int gBuildOn, gBuildParts[kBuildKinds];   // 已打开的开关；每个开关会改到多少种部件
+
+static void checkBuild() {
+    std::string lost;
+    auto get = [&](const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到建造相关的函数";
+        return p;
+    };
+    gBuildManager = static_cast<char *>(get("_ZN22cGcBaseBuildingManager20mBaseBuildingManagerE"));
+    void *load = get("_ZN22cGcBaseBuildingManager9ConstructEv"), *allow = get("_ZN22cGcBaseBuildingManager23CanGenerallyBuildObjectEPK20cGcBaseBuildingEntryRK10cTkVector3");
+    void *place = get("_ZN22cGcBaseBuildingManager21CheckPlacementAllowedER30cGcBaseBuildingPlayerPlacement"), *surface = get("_ZNK22cGcBaseBuildingManager26CheckSurfacePlacementRulesER30cGcBaseBuildingPlayerPlacementRK15cTkContactPoint");
+    void *hold = get("_ZN30cGcBaseBuildingPlayerPlacement21UpdateLoadPlaceholderEv"), *limit = get("_ZN16BaseObjectLimits12UpdateLimitsEPK20cGcBaseBuildingEntryRK9cTkBigPos9BaseIndex");
+    void *erase = get("_ZN22cGcBaseBuildingManager24DeleteBaseBuildingObjectEP21cGcBaseBuildingObjectRN5TkStd17TkVectorExtentionINS_18sDeletedBaseObjectENS2_13DefaultConfigILin1EEENS2_9tk_vectorIS4_Lin1ENS2_17null_stack_bufferEEEEE");
+    gBuildProblem = lost;
+    if (!lost.empty() || getenv("NMS_LIVE_MOCK")) return;
+    auto need = [&](void *fn, int bytes, std::initializer_list<uint32_t> want, const char *what) {
+        for (uint32_t v : want)
+            if (!contains(fn, bytes / 4, v)) gBuildProblem = std::string(what) + "的位置对不上";
+    };
+    // 开局载入时：表的位置、条数、每条多大，默认配色和材质怎么填
+    need(load, 0x9B0, {0xF9400000 | kBuildTable / 8 << 10 | 19 << 5 | 8, 0xF9400000 | kParts / 8 << 10 | 8 << 5 | 8, 0xB9400000 | (kParts + 8) / 4 << 10 | 8 << 5 | 24,
+                       0x52800000 | kPartSize << 5 | 26, 0x39400000 | 0x298 << 10 | 28 << 5 | 8, 0x39400000 | 0x299 << 10 | 28 << 5 | 8, 0xF9400000 | kColours / 8 << 10 | 8 << 5 | 9,
+                       0xF9400000 | kMaterials / 8 << 10 | 8 << 5 | 9, 0xF8400C00 | kPartColours << 12 | 8 << 5 | 9, 0x91000000 | kPartMaterials << 10 | 28 << 5 | 8}, "建造表");
+    need(allow, 0x348, {0x39400000 | 0x28F << 10 | 20 << 5 | 9, 0x39400000 | 0x291 << 10 | 20 << 5 | 15, 0x39400000 | 0x294 << 10 | 20 << 5 | 9, 0x39400000 | 0x295 << 10 | 20 << 5 | 10,
+                        0x39400000 | 0x296 << 10 | 20 << 5 | 11, 0x39400000 | 0x28D << 10 | 20 << 5 | 17}, "摆放地点");
+    need(place, 0x11D8, {0x39400000 | 0x297 << 10 | 8 << 5 | 9, 0x39400000 | 0x28C << 10 | 8 << 5 | 8}, "水上水下");
+    need(surface, 0x408, {0x39400000 | 0x2A8 << 10 | 24 << 5 | 8, 0x39400000 | 0x2A9 << 10 | 24 << 5 | 8}, "放置规则");
+    need(hold, 0x644, {0x39400000 | 0x29C << 10 | 8 << 5 | 8}, "缩放");
+    need(erase, 0x270, {0x39400000 | 0x2AC << 10 | 8 << 5 | 23}, "附着规则");
+    need(limit, 0x78C, {0xB9400000 | kRegionLimit / 4 << 10 | 1 << 5 | 8, 0xB9400000 | kPlanetLimit / 4 << 10 | 1 << 5 | 8, 0x91000000 | 0x25C << 10 | 21 << 5 | 9, 0x91000000 | 0x270 << 10 | 21 << 5 | 8,
+                        0x91000000 | 0x254 << 10 | 21 << 5 | 8}, "数量上限");
+}
+
+static bool startsWith(const std::string &s, const std::string &head) { return s.compare(0, head.size(), head) == 0; }
+static std::string shortId(const char *p) { return std::string(p, strnlen(p, 16)); }
+
+static bool keeps(const char *list, const std::string &id, const std::string &groups, bool hull) {
+    for (const char *p = list; *p;) {
+        size_t n = strcspn(p, " ");
+        std::string w(p, n);
+        if (w == "@" ? hull : w[0] == '#' ? groups.find(" " + w.substr(1) + " ") != std::string::npos : w.back() == '*' ? startsWith(id, w.substr(0, n - 1)) : w == id) return true;
+        p += n + (p[n] == ' ');
+    }
+    return false;
+}
+
+// 按打开的开关，从原来的一条算出应有的样子。返回哪些开关改到了它
+static int applyBuild(char *part, const char *was, int on, const std::string &groups, const char *colours, const char *materials) {
+    std::string id = shortId(was + kPartId);
+    int hit = 0;
+    for (auto &r : kBuildRules) {
+        int32_t v = 0, to = r.value;
+        memcpy(&v, was + r.at, r.size);
+        if (!(on >> r.kind & 1) || v == to || keeps(r.keep, id, groups, was[kHull])) continue;
+        if (r.at == kRegionLimit && (startsWith(id, "GARAGE_") || id == "SUMMON_GARAGE" || id == "BUILDSIGNAL" || id == "BUILDBEACON" || id == "BUILDSAVE")) to = 9;   // 野外设施只放宽，不取消
+        memcpy(part + r.at, &to, r.size);
+        hit |= 1 << r.kind;
+        // 原本不能换色、换材质的部件没有可选的一组，像游戏开局那样补上默认的
+        static const char none[32] = {};
+        if (r.at == 0x298 && colours && !memcmp(was + kPartColours, none, 32)) memcpy(part + kPartColours, colours, 32);
+        if (r.at == 0x299 && materials && !memcmp(was + kPartMaterials, none, 32)) memcpy(part + kPartMaterials, materials, 32);
+    }
+    return hit;
+}
+
+// 原表里没有的问题在这里查出来，查不过就不碰它
+static std::string backupBuild(char *parts, int n) {
+    std::string raw(static_cast<size_t>(n) * kPartSize, 0);
+    if (!peekMemory(parts, &raw[0], raw.size()) || !writable(parts) || !writable(parts + raw.size() - 1)) return "建造表读写不了";
+    for (int i = 0; i < n; i++) {
+        const char *p = raw.data() + i * kPartSize;
+        std::string id = shortId(p + kPartId);
+        bool good = !id.empty();
+        for (char c : id) good = good && c > ' ' && c < 127;
+        for (int k = kFirstFlag; k <= kLastFlag; k++) good = good && static_cast<unsigned char>(p[k]) < 2;
+        for (int k : {0x254, 0x25C, 0x270, kPlanetLimit, kRegionLimit}) { int32_t v; memcpy(&v, p + k, 4); good = good && v >= 0 && v < 100000; }
+        int32_t groups; memcpy(&groups, p + kPartGroups + 8, 4);
+        if (!good || groups < 0 || groups > 64) return "建造表的内容认不出来";
+    }
+    gBuildBackup.swap(raw);
+    gBuildFrom = parts;
+    gBuildOn = 0;
+    return "";
+}
+
+// on 为负时只查看
+static std::string setBuild(int on) {
+    if (!gBuildProblem.empty()) return fail("建造互通与当前游戏版本不兼容，已停用：" + gBuildProblem);
+    char *table = nullptr;
+    struct { char *ptr; int32_t size; } parts{}, colours{}, materials{};
+    if (!peekMemory(gBuildManager + kBuildTable, &table, 8) || !table || !peekMemory(table + kParts, &parts, 12) || !parts.ptr || parts.size < 1 || parts.size > 20000) return fail("游戏还没载入建造表，稍后再试");
+    peekMemory(table + kColours, &colours, 12);
+    peekMemory(table + kMaterials, &materials, 12);
+    if (gBuildFrom != parts.ptr || gBuildBackup.size() != static_cast<size_t>(parts.size) * kPartSize) {   // 第一次，或者游戏重新载入过
+        std::string bad = backupBuild(parts.ptr, parts.size);
+        if (!bad.empty()) return fail(bad + "，没有改动任何东西");
+        memset(gBuildParts, 0, sizeof gBuildParts);
+    }
+    bool first = !*std::max_element(gBuildParts, gBuildParts + kBuildKinds);
+    if (on >= 0 || first) {
+        char usual[2][32];
+        const char *paint = colours.size > 0 && peekMemory(colours.ptr, usual[0], 32) ? usual[0] : nullptr, *stuff = materials.size > 0 && peekMemory(materials.ptr, usual[1], 32) ? usual[1] : nullptr;
+        for (int i = 0; i < parts.size; i++) {
+            const char *was = gBuildBackup.data() + i * kPartSize;
+            struct { char *ptr; int32_t size; } g;
+            memcpy(&g, was + kPartGroups, 12);
+            std::string groups = " ";
+            for (int k = 0; k < g.size; k++) {
+                char name[kPartGroupSize];
+                if (peekMemory(g.ptr + k * kPartGroupSize, name, sizeof name)) groups += shortId(name + 16) + " ";
+            }
+            char now[kPartSize];
+            memcpy(now, was, sizeof now);
+            if (first) {
+                int hit = applyBuild(now, was, (1 << kBuildKinds) - 1, groups, paint, stuff);
+                for (int k = 0; k < kBuildKinds; k++) gBuildParts[k] += hit >> k & 1;
+                memcpy(now, was, sizeof now);
+            }
+            if (on < 0) continue;
+            applyBuild(now, was, on, groups, paint, stuff);
+            char *part = parts.ptr + i * kPartSize;
+            memcpy(part + kPartColours, now + kPartColours, 32);
+            memcpy(part + kPartMaterials, now + kPartMaterials, 32);
+            for (auto &r : kBuildRules)
+                if (memcmp(part + r.at, now + r.at, r.size)) memcpy(part + r.at, now + r.at, r.size);
+        }
+        if (on >= 0) {
+            if (on != gBuildOn) say("建造互通：开关 %d", on);
+            gBuildOn = on;
+        }
+    }
+    std::string out = "{\"ok\":true,\"on\":" + std::to_string(gBuildOn) + ",\"total\":" + std::to_string(parts.size) + ",\"parts\":[";
+    for (int k = 0; k < kBuildKinds; k++) out += (k ? "," : "") + std::to_string(gBuildParts[k]);
+    return out + "]}";
+}
+
 // ---------------------------------------------------------------- 本机网页服务
 static int gPort = 17777;
 
@@ -2112,14 +2284,16 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek";
-    if (!(method == "GET" && (state || fit || rolls || hot || seek)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek))) return reply(fd, 404, "text/plain", "没有这个地址");
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build";
+    int on = -1;
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || build)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
+    if (build && method == "POST" && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -2166,6 +2340,8 @@ static void onFrame() {
         if (!gFarProblem.empty()) say("按符文查星球停用：%s", gFarProblem.c_str());
         checkSeek();
         if (!gSeekProblem.empty()) say("找行星停用：%s", gSeekProblem.c_str());
+        checkBuild();
+        if (!gBuildProblem.empty()) say("建造互通停用：%s", gBuildProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
