@@ -2071,13 +2071,16 @@ __attribute__((visibility("hidden"))) int nms_placeWas;
 __attribute__((visibility("hidden"))) void nms_placeProbe();
 __attribute__((visibility("hidden"), used)) void nms_placeAfter();
 }
-// 栈检查只许动 x16、x17 和比较标志。结果先写成 0x7F：判定函数没走到判定就返回时，由此知道要放回原值
+// 真正的栈检查不改任何寄存器（只改比较标志），游戏里有的地方就靠这一点让 x17 等一直留着用，比如声音线程。
+// 所以这里用到的都先存后还，再调用真正的那个。结果先写成 0x7F：判定函数没走到判定就返回时，由此知道要放回原值
 asm(R"(
 .text
 .p2align 2
 .private_extern _nms_placeProbe
 .globl _nms_placeProbe
 _nms_placeProbe:
+    stp x16, x17, [sp, #-0x20]!
+    str x30, [sp, #0x10]
     adrp x17, _nms_placeCall@PAGE
     ldr x17, [x17, _nms_placeCall@PAGEOFF]
     cmp x30, x17
@@ -2094,9 +2097,12 @@ _nms_placeProbe:
     str w17, [x1, #0x368]
     adr x17, 2f
     str x17, [x29, #8]
-1:  adrp x17, _nms_placeReal@PAGE
-    ldr x17, [x17, _nms_placeReal@PAGEOFF]
-    br x17
+1:  adrp x16, _nms_placeReal@PAGE
+    ldr x16, [x16, _nms_placeReal@PAGEOFF]
+    blr x16
+    ldr x30, [sp, #0x10]
+    ldp x16, x17, [sp], #0x20
+    ret
 2:
     sub sp, sp, #0x20
     str x0, [sp]

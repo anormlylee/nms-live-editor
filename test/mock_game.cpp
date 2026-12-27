@@ -418,6 +418,12 @@ __attribute__((naked)) void cGcBaseBuildingManager::UpdatePlacementMode(cGcBaseB
         "adrp x16, ___chkstk_darwin@GOTPAGE\n ldr x16, [x16, ___chkstk_darwin@GOTPAGEOFF]\n blr x16\n sub sp, sp, #0x1, lsl #12\n sub sp, sp, #0xd10\n"
         "mov x19, #1\n mov x20, #2\n mov x21, #3\n mov x28, #4\n fmov d8, #5.0\n mov x0, x1\n mov x1, sp\n bl _judge\n"
         "add sp, sp, #0x1, lsl #12\n add sp, sp, #0xd10\n ldp x29, x30, [sp, #0x40]\n ldp x20, x19, [sp, #0x30]\n ldp x22, x21, [sp, #0x20]\n ldp x28, x27, [sp, #0x10]\n ldp d9, d8, [sp], #0x50\n ret"); }
+// 像游戏的声音线程那样，查栈前后都指望寄存器不变：x0–x17 和 x30 之外的都不许动。返回 1 表示没被弄乱
+__attribute__((naked, noinline)) static int steady() {
+    asm("stp x29, x30, [sp, #-0x20]!\n mov x29, sp\n mov x0, #256\n mov x1, #257\n mov x2, #258\n mov x3, #259\n mov x4, #260\n mov x5, #261\n mov x6, #262\n mov x7, #263\n mov x8, #264\n mov x10, #266\n mov x11, #267\n mov x12, #268\n mov x13, #269\n mov x14, #270\n mov x15, #271\n mov x17, #273\n mov x9, #0x3000\n fmov d0, #3.0\n"
+        "adrp x16, ___chkstk_darwin@GOTPAGE\n ldr x16, [x16, ___chkstk_darwin@GOTPAGEOFF]\n str x16, [sp, #0x10]\n blr x16\n"
+        " cmp x0, #256\n b.ne 1f\n cmp x1, #257\n b.ne 1f\n cmp x2, #258\n b.ne 1f\n cmp x3, #259\n b.ne 1f\n cmp x4, #260\n b.ne 1f\n cmp x5, #261\n b.ne 1f\n cmp x6, #262\n b.ne 1f\n cmp x7, #263\n b.ne 1f\n cmp x8, #264\n b.ne 1f\n cmp x10, #266\n b.ne 1f\n cmp x11, #267\n b.ne 1f\n cmp x12, #268\n b.ne 1f\n cmp x13, #269\n b.ne 1f\n cmp x14, #270\n b.ne 1f\n cmp x15, #271\n b.ne 1f\n cmp x17, #273\n b.ne 1f\n cmp x9, #3, lsl #12\n b.hi 1f\n ldr x9, [sp, #0x10]\n cmp x16, x9\n b.ne 1f\n fmov d1, #3.0\n fcmp d0, d1\n b.ne 1f\n mov x9, sp\n cmp x9, x29\n b.ne 1f\n mov w0, #1\n b 2f\n1: mov w0, #0\n2: ldp x29, x30, [sp], #0x20\n ret"); }
+static std::atomic<int> gUpset{0};   // 寄存器被弄乱的次数
 static cGcBaseBuildingPlayerPlacement gPlacing;
 static std::atomic<int> gProbes{0};
 __attribute__((noinline)) static int deep(int n) { volatile char big[0x3000]; big[n] = char(n); return big[n] + (n ? deep(n - 1) : 0); }   // 别处也用到栈检查的函数
@@ -430,11 +436,11 @@ static void tryPlace(int part, int type, int why, int how, int weight, const cha
     *reinterpret_cast<int *>(base + 0x23C) = type < 0 ? 0 : type; *reinterpret_cast<int *>(base + 0x314) = weight; *reinterpret_cast<int *>(gs + 0x316E8C) = 2;
     char **b = bases; memcpy(gs + 0x316E90, &b, 8); gVerdict = why; gGeneral = how & 1 ? 0xB : 0x1A; gStuff = !(how & 2); gFree = how & 4; gEmpty = how & 8;
     double before = 7.5, after; asm volatile("fmov d10, %d1\n fmov %d0, d10" : "=w"(after) : "w"(before) : "d10");
-    std::atomic<bool> stop{false}; std::thread busy([&] { while (!stop) gProbes += deep(6) == 21; });   // 同时有别的线程在查栈
+    std::atomic<bool> stop{false}; std::thread busy([&] { while (!stop) gProbes += deep(6) == 21, gUpset += !steady(); });   // 同时有别的线程在查栈
     for (int i = 0; i < 200 || !gProbes; i++) { if (!(how & 8)) *reinterpret_cast<int *>(d + 0x368) = 0x19; cGcBaseBuildingManager::mBaseBuildingManager.UpdatePlacementMode(gPlacing, .016f); }
     stop = true; busy.join();
     std::string to = std::string(getenv("HOME") ?: ".") + "/placed"; FILE *f = fopen((to + "~").c_str(), "w");
-    if (f) { fprintf(f, "%s %d %d %g %d %g", id, *reinterpret_cast<int *>(d + 0x368), d[0x36C], double(*reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40)), gProbes.exchange(0) > 0, after); fclose(f); rename((to + "~").c_str(), to.c_str()); }
+    if (f) { fprintf(f, "%s %d %d %g %d %g %d", id, *reinterpret_cast<int *>(d + 0x368), d[0x36C], double(*reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40)), gProbes.exchange(0) > 0, after, gUpset.exchange(0)); fclose(f); rename((to + "~").c_str(), to.c_str()); }
 }
 static void showParts() {
     static char seen[sizeof gMade]; if (!memcmp(seen, gMade, sizeof seen)) return; memcpy(seen, gMade, sizeof seen);

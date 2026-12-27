@@ -382,8 +382,8 @@ try:
         for _ in range(100):
             if os.path.exists(T + "/placed"): break
             time.sleep(.02)
-        _, got, text, wire, probes, reg = open(T + "/placed").read().split()
-        assert probes == "1" and reg == "7.5", (probes, reg)
+        _, got, text, wire, probes, reg, upset = open(T + "/placed").read().split()
+        assert probes == "1" and reg == "7.5" and upset == "0", f"别的线程的寄存器被弄乱 {upset} 次" if upset != "0" else (probes, reg)
         return int(got), int(text), float(wire)
     EVERY = range(0x1A); PLANET, STATION, SHIP = 0, 0x10, 0xC
     ok("放宽判定：没打开时原样", all(place(NEWP, PLANET, w)[0] == w for w in (0, 1, 0xB, 0x11, 0x16, 0x19)) and place(NEWP, PLANET, 0x16)[2] == 200)
