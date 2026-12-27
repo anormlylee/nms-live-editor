@@ -18,6 +18,9 @@ open(T + "/saves/st_1/save.hg", "w").write("存档内容")
 exe = os.path.join(app, "No Man's Sky")
 subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@loader_path/libsteam_api.dylib", "-o", app + "/libsteam_api.dylib", R + "/test/mock_steam.c"], check=True)
 subprocess.run(["clang++", "-std=c++17", "-O1", "-arch", "arm64", "-Wl,-export_dynamic", "-o", exe, R + "/test/mock_game.cpp", app + "/libsteam_api.dylib"], check=True)
+# 与真实游戏一样打开强化运行时保护，权限也相同，保证接入办法在这种保护下行得通
+open(T + "/rights", "w").write('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>')
+subprocess.run(["codesign", "-f", "-s", "-", "-o", "runtime", "--entitlements", T + "/rights", exe], check=True, capture_output=True)
 shutil.copy(R + "/launch", inst); shutil.copy(R + "/build/nmslive.dylib", inst + "/build"); shutil.copytree(R + "/web", inst + "/web")
 env = {"HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log", "NMS_LIVE_TEXT_AUTO": "晨星号·二型"}
 log = lambda: open(T + "/log").read()
@@ -355,7 +358,7 @@ try:
     def table(): time.sleep(.1); return open(T + "/parts", "rb").read()
     def part(d, i): d = d[i * 0x2B8:][:0x2B8]; return lambda at: int.from_bytes(d[at:at + 4], "little") if at < 0x28C else d[at]
     WALL, CUBE, BOX, DECAL, GARAGE, HULL, PORTAL = range(7); raw = table(); r = build()
-    ok("建造互通：默认全关，查看不改动", r["ok"] and r["on"] == 0 and r["total"] == 8 and len(r["parts"]) == 6 and table() == raw, r)
+    ok("建造互通：默认全关，查看不改动", r["ok"] and r["on"] == 0 and r["total"] == 9 and len(r["parts"]) == 7 and r["loose"] == "" and table() == raw, r)
     r = build(1); d = table(); p_ = [part(d, i) for i in range(8)]
     ok("建造互通：摆放地点放开，例外保留", r["on"] == 1 and all(p_[WALL](a) == 1 for a in (0x28C, 0x28D, 0x28F, 0x291, 0x294, 0x295, 0x297, 0x2A8, 0x2A9)) and p_[PORTAL](0x291) == part(raw, PORTAL)(0x291) and p_[GARAGE](0x28F) == 0 and p_[HULL](0x28D) == 0 and p_[HULL](0x28F) == 1 and p_[HULL](0x28E) == 1, r)
     ok("建造互通：没打开的不动", all(p_[i](a) == part(raw, i)(a) for i in range(8) for a in (0x254, 0x270, 0x278, 0x290, 0x293, 0x296, 0x298, 0x29B, 0x29C, 0x2A5, 0x2AC)))
@@ -366,11 +369,39 @@ try:
     ok("建造互通：取消上限，储物箱和舰体件保留", most(DECAL) == [0] * 5 and most(BOX)[:3] == [5] * 3 and most(HULL) == [5] * 5 and most(GARAGE) == [0, 0, 0, 0, 9], (most(DECAL), most(BOX), most(HULL), most(GARAGE)))
     build(16); d = table(); ok("建造互通：拆除时保留装饰，贴花除外", part(d, WALL)(0x2A5) == part(d, WALL)(0x2AC) == 0 and part(d, DECAL)(0x2A5) == 1)
     build(32); d = table(); ok("建造互通：空间站外部", part(d, WALL)(0x296) == 1 and part(d, PORTAL)(0x296) == 0 and part(d, WALL)(0x291) == 0)
-    build(63); used = [*range(0x58, 0x78), *range(0x118, 0x138), *range(0x254, 0x258), *range(0x25C, 0x260), *range(0x270, 0x27C), *range(0x28C, 0x2B0)]; d = table()
+    build(127); used = [*range(0x58, 0x78), *range(0x118, 0x138), *range(0x254, 0x258), *range(0x25C, 0x260), *range(0x270, 0x27C), *range(0x28C, 0x2B0)]; d = table()
     ok("建造互通：只碰该碰的位置", d != raw and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in used))
-    ok("建造互通：刷新页面能读到当前开关", build()["on"] == 63)
+    ok("建造互通：刷新页面能读到当前开关", build()["on"] == 127)
     r = build(0); ok("建造互通：关闭后逐字节还原", r["on"] == 0 and table() == raw)
-    for n in ("-1", "64", "x", ""): ok(f"建造互通：拒绝开关值 {n or '空'}", "开关不对" in build(n).get("error", "") and table() == raw)
+    for n in ("-1", "128", "x", ""): ok(f"建造互通：拒绝开关值 {n or '空'}", "开关不对" in build(n).get("error", "") and table() == raw)
+    # 放宽摆放判定：模拟游戏照真实的样子判定，看最后预览和放下用的结果
+    NEWP, FLAG = 7, 8
+    def place(part, base, why, how=0, weight=0):
+        if os.path.exists(T + "/placed"): os.remove(T + "/placed")
+        game(("place", part, base, why, how, weight, "A"))
+        for _ in range(100):
+            if os.path.exists(T + "/placed"): break
+            time.sleep(.02)
+        _, got, text, wire, probes, reg = open(T + "/placed").read().split()
+        assert probes == "1" and reg == "7.5", (probes, reg)
+        return int(got), int(text), float(wire)
+    EVERY = range(0x1A); PLANET, STATION, SHIP = 0, 0x10, 0xC
+    ok("放宽判定：没打开时原样", all(place(NEWP, PLANET, w)[0] == w for w in (0, 1, 0xB, 0x11, 0x16, 0x19)) and place(NEWP, PLANET, 0x16)[2] == 200)
+    r = build(64); d = table()
+    ok("放宽判定：改表只关碰撞和玩家检查，舰体件除外", r["on"] == 64 and [part(d, i)(0x29E) for i in (WALL, HULL)] == [part(d, i)(0x29F) for i in (WALL, HULL)] == [0, 1] and r["parts"][6] == 8 and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in (0x29E, 0x29F)), r)
+    LOOSE = {1, 0xB, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x19}
+    got = {w: place(NEWP, PLANET, w)[:2] for w in EVERY}
+    ok("放宽判定：该放开的放开，其余保留原因", all(got[w] == ((0x1A, 0) if w in LOOSE else (w, 120)) for w in EVERY), got)
+    ok("放宽判定：空间站和不在基地时也放开飞船过近", place(NEWP, STATION, 0x16)[0] == place(NEWP, -1, 0x16)[0] == 0x1A)
+    ok("放宽判定：护卫舰和舰体件不碰", [place(NEWP, SHIP, w)[0] for w in (0x11, 0x16)] == [0x11, 0x16] and place(HULL, PLANET, 0x11)[0] == 0x11)
+    ok("放宽判定：基地电脑只放宽飞船这类", [place(FLAG, PLANET, w)[0] for w in (0x16, 0x17, 0xB, 0x19)] == [0x1A, 0x1A, 0xB, 0x19])
+    ok("放宽判定：这里不许建的部件不放开", place(NEWP, PLANET, 0xB, 1)[0] == 0xB and place(NEWP, PLANET, 1, 1)[0] == 1)
+    ok("放宽判定：被盖住的材料不足仍然拦下", [place(NEWP, PLANET, 0xB, h)[0] for h in (2, 2 | 4, 2 | 16, 2 | 64, 32)] == [0xB, 0x1A, 0x1A, 0x1A, 0xB])
+    ok("放宽判定：被盖住的总量到顶仍然拦下", [place(NEWP, PLANET, 0xB, 0, n)[0] for n in (0x5207, 0x5208)] == [0x1A, 0xB])
+    ok("放宽判定：没走到判定时放回原值", place(NEWP, PLANET, 0x16, 8)[0] == 0x12)
+    ok("放宽判定：电线长度放开，关掉还原", place(NEWP, PLANET, 0xC)[2] == 100000 and build(1)["on"] == 1 and place(NEWP, PLANET, 0x16)[::2] == (0x16, 200))
+    build(64); ok("放宽判定：关掉再打开仍有效", place(NEWP, PLANET, 0x16)[0] == 0x1A); build(0)
+    ok("放宽判定：全部关闭后还原", place(NEWP, PLANET, 0x16)[::2] == (0x16, 200) and table() == raw)
     ok("没有面板标记不能改建造", http("/api/build?on=1", "POST")[0] == 403 and table() == raw)
     ok("没有面板标记不能改货币", http("/api/money?kind=0&value=1", "POST")[0] == 403 and wallet()[0] == 5)
     ok("没有面板标记不能修复", http("/api/repair?choice=5&sub=1&all=1", "POST")[0] == 403)
@@ -392,7 +423,7 @@ try:
         r = post("set", 7, -1, 1, 0, id="CASING", amount=1)
         ok("没有货船时拒绝修改", r["error"] == "还没有货船", r)
         ok("没有货船时拒绝改贮藏箱", not post("set", 12, -1, 1, 0, id="CASING", amount=1)["ok"])
-        raw = open(T + "/parts", "rb").read(); r = build(63); ok("建造表认不出来时一个字节都不改", "认不出来" in r.get("error", "") and table() == raw, r)
+        raw = open(T + "/parts", "rb").read(); r = build(127); ok("建造表认不出来时一个字节都不改", "认不出来" in r.get("error", "") and table() == raw, r)
         ok("没有载具时拒绝修改", not post("set", 10, 2, 1, 0, id="CASING", amount=1)["ok"])
 finally:
     if p.poll() is None: p.terminate(); p.wait()

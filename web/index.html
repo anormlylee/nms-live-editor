@@ -137,7 +137,8 @@ const BUILD=[['摆放地点互通','行星基地、货船、护卫舰舱内、�
   ['都能换颜色和材质','原本固定颜色或材质的部件，也能用默认的几组颜色和材质。如果建造菜单里没出现选项，重新载入一次存档。'],
   ['取消数量上限','装饰、贴花、精炼器等不再限数量。编号对应同一库存的储物箱、终端机、停机坪和舰体结构件保持原样；载具平台、信标等每个区域放宽到 9 个。整个基地的部件总数上限不变。'],
   ['拆除时保留附着的装饰','拆掉墙或桌子时，附在上面的装饰不会跟着消失。贴花和海报除外。'],
-  ['空间站外部也能摆','只在空间站基地有用。打开后游戏画大型基地会更吃力，平时建议关着。']]
+  ['空间站外部也能摆','只在空间站基地有用。打开后游戏画大型基地会更吃力，平时建议关着。'],
+  ['放宽摆放判定','不再因为这些原因不让放：太靠近飞船、玩家挡着、碰到别的东西、位置不可用、必须放在地形上、必须对齐或连着已有部件、生态不对、地点无法访问、电线太长，以及超出货船基地和空间站的建造范围。仍会拦下：材料不够、数量和总量到顶、离开行星基地范围、别人的基地和定居点、采矿机没放在矿物上。护卫舰拼装不受影响。']]
 let build=null,buildSay='',buildBusy=false
 async function askBuild(on){
   if(buildBusy)return
@@ -155,7 +156,7 @@ function drawBuild(){
     m.replaceChildren(el('h2',{textContent:'基地建造互通'}),el('div',{className:'bar'},el('button',{id:'buildAll',textContent:'打开前五项',onclick(){askBuild(all-1|(build?.on||0))}}),el('button',{id:'buildNone',textContent:'全部关闭',onclick(){askBuild(0)}})),
       ...BUILD.map((_,k)=>box(k)),el('p',{id:'buildSay',className:'empty'}));$('buildSay').setAttribute('role','status')
   }
-  BUILD.forEach((_,k)=>{const i=$('build'+k);i.checked=!!(build&&build.on>>k&1);i.disabled=!build;$('buildN'+k).textContent=build?`涉及 ${build.parts[k]} 种部件`:''})
+  BUILD.forEach((_,k)=>{const i=$('build'+k);i.checked=!!(build&&build.on>>k&1);i.disabled=!build||k>=build.parts.length||k===6&&!!build.loose;$('buildN'+k).textContent=!build?'':k>=build.parts.length?'游戏里还是旧模块，存档后重启一次游戏即可使用':k<6?`涉及 ${build.parts[k]} 种部件`:build.loose?'与当前游戏版本不兼容，已停用':''})
   $('buildAll').disabled=!build||(build.on&31)===31;$('buildNone').disabled=!build?.on
   $('buildSay').textContent=buildSay||(build?'':'正在读取')
 }

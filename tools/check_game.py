@@ -3,14 +3,15 @@ import array, bisect, os, re, subprocess, sys, tempfile
 
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|gGcBuildingGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
 far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPointerCreate|AttributesData11SetDefaults|WonderUtils|PlanetGenerator17GenerateQueryInfo", n)}   # 按符文查别的星球用的，对不上只停用这一项
 seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour|12GenerateInfo)", n)}   # 找行星用的，对不上只停用这一项
 build = {n for n in names if re.search("cGcBaseBuilding|16BaseObjectLimits", n)}   # 基地建造互通用的，对不上只停用这一项
-names -= text | chat | hot | far | seek | build
+loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|BuildingManager10GetProduct|15GetNumBuildable|14IsCraftingFree|gGcBuildingGlobals", n)}   # 放宽摆放判定用的，对不上只停用这一个开关
+build -= loose; names -= text | chat | hot | far | seek | build | loose
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -19,7 +20,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot | far | seek | build: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot | far | seek | build | loose: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -67,6 +68,24 @@ with tempfile.TemporaryDirectory() as t:
                               ("UpdateLimits", 0x78C, (0xB9427828, 0xB9427428, 0x910972A9, 0x9109C2A8, 0x910952A8))):
             f.seek(sym[next(k for k in build if n in k)]); w = array.array("I", f.read(size)); blost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
+    # 放宽摆放判定：判定函数开头经导入表调用系统的栈检查，结果写在 0x368；判定里读摆放对象、材料、基地总量、电线长度的位置
+    plost = sorted(loose - sym.keys())
+    if not plost and not blost:
+        f = open(thin, "rb"); full = lambda part: next(k for k in loose | build if part in k)
+        for n, size, want in (("UpdatePlacementMode", 0x330, (0x52800328, 0xB9036A68)), ("SetValidPosition", 0x78, (0x52800348, 0xB9036808, 0x390DB01F, 0x390FAC1F, 0xB903EC1F)),
+                              ("CheckPlacementAllowed", 0x11D8, (0x79488A75, 0xF9405668, 0x39428668, 0xB9444A68, 0xF942AE61, 0x9115A269, 0x52955A08, 0x914C4408, 0x91340100, 0x914C5808, 0x795D1916,
+                                                                 0xF9474908, 0xB9423D09, 0x529A087A, 0x72A0003A, 0xB9431509, 0xB9431108, 0x528A40E8, 0x528C34E8, 0xBD4B42A1))):
+            f.seek(sym[full(n)]); w = array.array("I", f.read(size)); plost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
+        at = sym[full("UpdatePlacementMode")]; f.seek(at); w = array.array("I", f.read(64)); f.close()
+        i = next((i for i in range(14) if w[i] & 0x9F00001F == 0x90000010 and w[i + 1] & 0xFFC003FF == 0xF9400210 and w[i + 2] == 0xD63F0200), None)
+        saved = any(b & 0xFFC003FF == 0x910003FD and a & 0xFFC07FFF == 0xA9007BFD and b >> 10 & 0xFFF == (a >> 15 & 0x7F) * 8 for a, b in zip(w[:i or 0], w[1:i or 0]))
+        if i is None or not saved: plost += ["摆放判定的开头"]
+        else:
+            page = (w[i] >> 5 & 0x7FFFF) << 2 | w[i] >> 29 & 3; page -= (page & 1 << 20) << 1
+            slot = (at + 4 * i & ~0xFFF) + (page << 12) + (w[i + 1] >> 10 & 0xFFF) * 8
+            binds = subprocess.run(["dyld_info", "-fixups", thin], capture_output=True, text=True).stdout
+            base = int(re.search(r"segname __TEXT\n\s+vmaddr (0x[0-9a-f]+)", subprocess.run(["otool", "-l", thin], capture_output=True, text=True).stdout)[1], 16)
+            if not any(re.search(rf"0x0*{a:X}\s+bind\s+\S*/___chkstk_darwin", binds) for a in (slot, slot + base)): plost += ["导入表里的栈检查"]
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
     slost = sorted(seek - sym.keys())
     if not slost:
@@ -134,4 +153,5 @@ print("找热点：" + ("兼容" if not hlost else "不兼容，会自动停用�
 print("按符文查星球：" + ("兼容" if not hlost and not flost else "不兼容，会自动停用这一项：" + "、".join(flost or ["找热点那一项不兼容"])))
 print("找行星：" + ("兼容" if not hlost and not flost and not slost else "不兼容，会自动停用这一项：" + "、".join(slost or ["按符文查星球那一项不兼容"])))
 print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自动停用这一项：" + "、".join(blost)))
+print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
 sys.exit(not good)

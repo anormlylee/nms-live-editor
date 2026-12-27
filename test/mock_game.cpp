@@ -1,5 +1,6 @@
 // 模拟游戏：导出与真实游戏同名的函数，用来离线测试模块、网页接口和启动程序。
 #include <unistd.h>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 struct cGcNGuiLayer; struct cGcTechnology; struct cGcInventoryIndex; struct cGcInventoryStore; enum eItemPopupLayer { PL = 9 };
 #define X __attribute__((visibility("default"), noinline, used))
@@ -130,7 +132,7 @@ static cGcTechnology *generate(const char *id) {
 const void *cGcRealityManager::LookupTechnologyByID(TkID<128> const &i, bool make) const {
     for (auto &t : kTech) if (!strcmp(t.id, i.s)) return &t;
     return make && strchr(i.s, '#') ? generate(i.s) : nullptr; }
-static char gs[0x300000], sim[0x260000];
+static char gs[0x320000], sim[0x260000];
 struct cGcSimulation;
 struct cGcFrontendManager { X bool IsInventoryPageValidToAccess(eFrontendPage) const; };
 bool cGcFrontendManager::IsInventoryPageValidToAccess(eFrontendPage) const { return true; }
@@ -169,7 +171,8 @@ eShipClass cGcPlayerShipOwnership::GetPlayerShipClass(int) const { return static
 void cGcPlayerShipOwnership::GetPlayerShipName(cTkFixedString<127, char> &o, int i) const { strcpy(o.s, i ? "晨\"星" : "远行者"); }
 enum eStatsType { ST = 999 };
 void cGcFrontendPageFunctions::DoTechStatSection(cGcTechnology const *, cGcNGuiLayer *, eItemPopupLayer, cGcInventoryIndex, cGcInventoryStore const *) {}
-struct cGcPlayerState { X unsigned AwardUnits(int); X unsigned AwardNanites(int); X unsigned AwardSpecials(int); unsigned give(int at, int n) { auto &v = *reinterpret_cast<unsigned *>(reinterpret_cast<char *>(this) + at); if (n) v = 777; return v; } X bool IsReadableStat(eStatsType, float) const; X void GetStatBonusText(float, eStatsType, eStatsType, bool, bool, cTkFixedString<512, char> &) const; X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
+struct cGcProductData;
+struct cGcPlayerState { X int GetNumBuildable(const cGcProductData &) const; X unsigned AwardUnits(int); X unsigned AwardNanites(int); X unsigned AwardSpecials(int); unsigned give(int at, int n) { auto &v = *reinterpret_cast<unsigned *>(reinterpret_cast<char *>(this) + at); if (n) v = 777; return v; } X bool IsReadableStat(eStatsType, float) const; X void GetStatBonusText(float, eStatsType, eStatsType, bool, bool, cTkFixedString<512, char> &) const; X bool RepairTechnology(eInventoryChoice, cGcInventoryIndex const &, bool, bool, bool); X cGcPlayerShipOwnership *GetPlayerShipOwnership(); X void Update(float); X bool IsInventoryFull(eInventoryChoice); X int GetCurrentInventorySubIndexForChoice(eInventoryChoice) const; };
 cGcPlayerShipOwnership *cGcPlayerState::GetPlayerShipOwnership() { return reinterpret_cast<cGcPlayerShipOwnership *>(gs); }
 void cGcPlayerState::Update(float) {}
 unsigned cGcPlayerState::AwardUnits(int n) { return give(0x894, n); }   // 传非 0 会变成 777，用来发现误记“累计赚取”的写法
@@ -347,6 +350,7 @@ static void takeChars() {
 static void put(int c, int s, const char *id, int x, int y, int n, int max, int type) {
     cGcInventoryElement e{}; strcpy(e.id, id); e.x = x; e.y = y; e.amount = n; e.max = max; e.type = type; e.inst = 1; pick(c, s)->Add(e); }
 // 测试用：执行命令文件里的动作，做完删掉文件。use 扣数量（扣光就清空格子），swap 换成别的物品，state 切换程序状态
+static void tryPlace(int, int, int, int, int, const char *);
 static void obey() {
     static std::string path = std::string(getenv("HOME") ?: ".") + "/cmd"; FILE *f = fopen(path.c_str(), "r"); if (!f) return;
     char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
@@ -354,6 +358,7 @@ static void obey() {
         if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(); continue; }
         if (!strcmp(op, "chat")) { gInput[0x38] = n; continue; }
         if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
+        if (!strcmp(op, "place")) { tryPlace(c, s, x, y, n, id); continue; }
         auto *e = find(pick(c, s), x, y); if (!e) continue;
         if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
         else if ((e->amount -= n) <= 0) inv->RemoveFromInventory({nullptr, c, s}, *e); }
@@ -364,20 +369,23 @@ namespace TkStd { template <int N> struct DefaultConfig; struct null_stack_buffe
 struct cGcBaseBuildingManager {
     struct sDeletedBaseObject;
     char data[0x200];
+    X void UpdatePlacementMode(cGcBaseBuildingPlayerPlacement &, float); X const cGcProductData *GetProduct(const cGcBaseBuildingEntry &) const;
     __attribute__((visibility("default"))) static cGcBaseBuildingManager mBaseBuildingManager;
-    X void Construct(); X bool CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &); X bool CheckPlacementAllowed(cGcBaseBuildingPlayerPlacement &);
+    X void Construct(); X int CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &); X bool CheckPlacementAllowed(cGcBaseBuildingPlayerPlacement &);
     X bool CheckSurfacePlacementRules(cGcBaseBuildingPlayerPlacement &, const cTkContactPoint &) const;
     X void DeleteBaseBuildingObject(cGcBaseBuildingObject *, TkStd::TkVectorExtention<sDeletedBaseObject, TkStd::DefaultConfig<-1>, TkStd::tk_vector<sDeletedBaseObject, -1, TkStd::null_stack_buffer>> &);
 };
 cGcBaseBuildingManager cGcBaseBuildingManager::mBaseBuildingManager;
-struct cGcBaseBuildingPlayerPlacement { X void UpdateLoadPlaceholder(); };
+enum eInvalidPlacementReason { kNone };
+struct cGcBaseBuildingPlayerPlacement { struct sInvalidPlacementMetadata; char data[0x590]; X void UpdateLoadPlaceholder(); X void SetValidPosition(bool, eInvalidPlacementReason, sInvalidPlacementMetadata &); };
 struct BaseObjectLimits { X void UpdateLimits(const cGcBaseBuildingEntry *, const cTkBigPos &, BaseIndex); };
-void cGcBaseBuildingManager::Construct() {} bool cGcBaseBuildingManager::CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &) { return data[0]; }
+void cGcBaseBuildingManager::Construct() {} static int gVerdict, gGeneral = 0x1A, gStuff = 1; static bool gFree, gEmpty;   // 摆放判定测试用：这次的原因、这里能不能建、材料够几份、是否免材料、是否没走到判定
+int cGcBaseBuildingManager::CanGenerallyBuildObject(const cGcBaseBuildingEntry *, const cTkVector3 &) { return gGeneral; }
 bool cGcBaseBuildingManager::CheckPlacementAllowed(cGcBaseBuildingPlayerPlacement &) { return data[0]; } bool cGcBaseBuildingManager::CheckSurfacePlacementRules(cGcBaseBuildingPlayerPlacement &, const cTkContactPoint &) const { return data[0]; }
 void cGcBaseBuildingManager::DeleteBaseBuildingObject(cGcBaseBuildingObject *, TkStd::TkVectorExtention<sDeletedBaseObject, TkStd::DefaultConfig<-1>, TkStd::tk_vector<sDeletedBaseObject, -1, TkStd::null_stack_buffer>> &) { data[0]++; }
 void cGcBaseBuildingPlayerPlacement::UpdateLoadPlaceholder() {} void BaseObjectLimits::UpdateLimits(const cGcBaseBuildingEntry *, const cTkBigPos &, BaseIndex) {}
 static const struct { const char *id, *group, *sub; bool hull; } kMadeParts[] = {{"T_WALL", "BASIC", "WALLS", 0}, {"CUBEROOM", "ROOMS", "ROOMSCUBE", 0}, {"S_CONTAINER1", "FREIGHT_LEGACY", "FREIGHTERLEGACY", 0},
-    {"DECAL_1", "WALL_ART", "WALLDECALS", 0}, {"GARAGE_B", "PLANET_TECH", "PLANETEXOCRAFT", 0}, {"B_COK_A", "BIGGS_CORE", "BIGGS_COCKPIT", 1}, {"TELEPORTER_F", "BASE_TECH", "TECHTEMINALS", 0}, {"NEW_PART", "", "", 0}};
+    {"DECAL_1", "WALL_ART", "WALLDECALS", 0}, {"GARAGE_B", "PLANET_TECH", "PLANETEXOCRAFT", 0}, {"B_COK_A", "BIGGS_CORE", "BIGGS_COCKPIT", 1}, {"TELEPORTER_F", "BASE_TECH", "TECHTEMINALS", 0}, {"NEW_PART", "", "", 0}, {"BASE_FLAG", "BASIC", "OTHER", 0}};
 static const int kMade = sizeof kMadeParts / sizeof *kMadeParts;
 static char gMade[kMade][0x2B8];
 static void buildTable() {
@@ -389,11 +397,44 @@ static void buildTable() {
         char *g = groups[i]; memcpy(p + 0x1E8, &g, 8); set(0x1F0, k.sub[0] ? 1 : 0);
         memset(p + 0x58, 0, 0x20); memset(p + 0x118, 0, 0x20); if (i == 1) strcpy(p + 0x58, "OWN_COLOUR");
         for (int at : {0x254, 0x25C, 0x270, 0x274, 0x278}) set(at, i ? 5 : 0);
-        p[0x28E] = k.hull; p[0x291] = i % 2; p[0x2AC] = 1; p[0x2A5] = 1; p[0x2AF] = 1; if (i == 7) p[0x2AF] = getenv("MOCK_ODD_PART") ? 9 : 1;
+        p[0x28E] = k.hull; p[0x291] = i % 2; p[0x2AC] = 1; p[0x2A5] = 1; p[0x2AF] = 1; p[0x29E] = p[0x29F] = 1; if (i == 7) p[0x2AF] = getenv("MOCK_ODD_PART") ? 9 : 1;
     }
     auto list = [&](int at, void *p, int n) { memcpy(table + at, &p, 8); memcpy(table + at + 8, &n, 4); };
     list(0x1C8, gMade, kMade); list(0x1D8, colours, 1); list(0x1A8, stuff, 1);
     char *t = table; memcpy(cGcBaseBuildingManager::mBaseBuildingManager.data + 0x60, &t, 8);
+}
+// 摆放判定：开头照真实游戏那样先查栈再干活。why 是判定出的原因；返回预览看到的结果，并检查保存的寄存器没被弄乱
+__attribute__((visibility("default"), used)) char gGcBuildingGlobals[0x1000];
+int cGcPlayerState::GetNumBuildable(const cGcProductData &) const { return gStuff; }
+struct cGcDifficultySettings { X bool IsCraftingFree() const; }; bool cGcDifficultySettings::IsCraftingFree() const { return gFree; }
+const cGcProductData *cGcBaseBuildingManager::GetProduct(const cGcBaseBuildingEntry &) const { return reinterpret_cast<const cGcProductData *>(data); }
+void cGcBaseBuildingPlayerPlacement::SetValidPosition(bool ok, eInvalidPlacementReason why, sInvalidPlacementMetadata &) { int &r = *reinterpret_cast<int *>(data + 0x368); if (ok) { r = 0x1A; data[0x36C] = 0; } else if (why < r) { r = why; data[0x36C] = 'x'; } }
+extern "C" __attribute__((used, visibility("hidden"))) void judge(cGcBaseBuildingPlayerPlacement *p, char *big) {
+    memset(big, 0x55, 0x1D00); if (gEmpty) return;
+    *reinterpret_cast<int *>(p->data + 0x368) = 0x19; auto &m = *reinterpret_cast<cGcBaseBuildingPlayerPlacement::sInvalidPlacementMetadata *>(p->data + 0x36C);
+    p->SetValidPosition(true, kNone, m); if (gVerdict != 0x1A) p->SetValidPosition(false, eInvalidPlacementReason(gVerdict), m); }
+__attribute__((naked)) void cGcBaseBuildingManager::UpdatePlacementMode(cGcBaseBuildingPlayerPlacement &, float) {
+    asm("stp d9, d8, [sp, #-0x50]!\n stp x28, x27, [sp, #0x10]\n stp x22, x21, [sp, #0x20]\n stp x20, x19, [sp, #0x30]\n stp x29, x30, [sp, #0x40]\n add x29, sp, #0x40\n mov w9, #0x1d10\n"
+        "adrp x16, ___chkstk_darwin@GOTPAGE\n ldr x16, [x16, ___chkstk_darwin@GOTPAGEOFF]\n blr x16\n sub sp, sp, #0x1, lsl #12\n sub sp, sp, #0xd10\n"
+        "mov x19, #1\n mov x20, #2\n mov x21, #3\n mov x28, #4\n fmov d8, #5.0\n mov x0, x1\n mov x1, sp\n bl _judge\n"
+        "add sp, sp, #0x1, lsl #12\n add sp, sp, #0xd10\n ldp x29, x30, [sp, #0x40]\n ldp x20, x19, [sp, #0x30]\n ldp x22, x21, [sp, #0x20]\n ldp x28, x27, [sp, #0x10]\n ldp d9, d8, [sp], #0x50\n ret"); }
+static cGcBaseBuildingPlayerPlacement gPlacing;
+static std::atomic<int> gProbes{0};
+__attribute__((noinline)) static int deep(int n) { volatile char big[0x3000]; big[n] = char(n); return big[n] + (n ? deep(n - 1) : 0); }   // 别处也用到栈检查的函数
+// 命令 place：部件序号、所在基地种类（-1 为不在基地）、原因、这里能不能建|材料|免材料|没走到判定|已摆好的编号、总量
+static void tryPlace(int part, int type, int why, int how, int weight, const char *id) {
+    static char base[0x400], *bases[2] = {base, nullptr}; static char *entry; entry = gMade[part]; char **ref = &entry; auto &d = gPlacing.data;
+    memset(d, 0, sizeof d); memcpy(d + 0xA8, &ref, 8); *reinterpret_cast<uint16_t *>(d + 0x444) = type < 0 ? 0xFFFF : 0; *reinterpret_cast<int *>(d + 0x368) = 0x12;
+    if (how & 16) *reinterpret_cast<int *>(d + 0xA4) = 2, *reinterpret_cast<int *>(d + 0x448) = 0x80001;
+    if (how & 32) strcpy(d + 0x568, "OTHER"); if (how & 64) d[0xA1] = 1;
+    *reinterpret_cast<int *>(base + 0x23C) = type < 0 ? 0 : type; *reinterpret_cast<int *>(base + 0x314) = weight; *reinterpret_cast<int *>(gs + 0x316E8C) = 2;
+    char **b = bases; memcpy(gs + 0x316E90, &b, 8); gVerdict = why; gGeneral = how & 1 ? 0xB : 0x1A; gStuff = !(how & 2); gFree = how & 4; gEmpty = how & 8;
+    double before = 7.5, after; asm volatile("fmov d10, %d1\n fmov %d0, d10" : "=w"(after) : "w"(before) : "d10");
+    std::atomic<bool> stop{false}; std::thread busy([&] { while (!stop) gProbes += deep(6) == 21; });   // 同时有别的线程在查栈
+    for (int i = 0; i < 200 || !gProbes; i++) { if (!(how & 8)) *reinterpret_cast<int *>(d + 0x368) = 0x19; cGcBaseBuildingManager::mBaseBuildingManager.UpdatePlacementMode(gPlacing, .016f); }
+    stop = true; busy.join();
+    std::string to = std::string(getenv("HOME") ?: ".") + "/placed"; FILE *f = fopen((to + "~").c_str(), "w");
+    if (f) { fprintf(f, "%s %d %d %g %d %g", id, *reinterpret_cast<int *>(d + 0x368), d[0x36C], double(*reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40)), gProbes.exchange(0) > 0, after); fclose(f); rename((to + "~").c_str(), to.c_str()); }
 }
 static void showParts() {
     static char seen[sizeof gMade]; if (!memcmp(seen, gMade, sizeof seen)) return; memcpy(seen, gMade, sizeof seen);
@@ -406,7 +447,7 @@ int main(int argc, char **argv) {
     gApplication.data = gs; gApplication.state = &playState;
     static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
-    solar(); buildTable();
+    solar(); buildTable(); *reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40) = 200;
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
     for (auto &r : S) for (auto &s : r) init(s);
     for (auto &s : T) init(s);

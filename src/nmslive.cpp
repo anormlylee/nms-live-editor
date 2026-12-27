@@ -2051,11 +2051,185 @@ static const BuildRule kBuildRules[] = {
     {3, kRegionLimit, 4, 0, "BUILDHARVESTER BASECAPSULE O2_HARVESTER BUILDANTIMATTER @"},
     {4, 0x2AC, 1, 0, ""}, {4, 0x2A5, 1, 0, "#WALLDECALS #WALLPOSTERS"},                    // 拆主体时不带走附着的装饰
     {5, 0x296, 1, 1, "TELEPORTER_F"},                                                      // 空间站外面
+    {6, 0x29E, 1, 0, "@"}, {6, 0x29F, 1, 0, "@"},                                          // 不查碰到别的东西、不查玩家挡着
 };
-static const int kBuildKinds = 6;
+static const int kBuildKinds = 7, kLoose = 6;   // kLoose：放宽摆放判定，除了改表还要改判定结果，见下一节
 static std::string gBuildBackup;             // 原表
 static char *gBuildFrom;                     // 原表是从哪里抄来的
 static int gBuildOn, gBuildParts[kBuildKinds];   // 已打开的开关；每个开关会改到多少种部件
+static bool startsWith(const std::string &s, const std::string &head) { return s.compare(0, head.size(), head) == 0; }
+static std::string shortId(const char *p) { return std::string(p, strnlen(p, 16)); }
+
+// ---- 放宽摆放判定
+// “太靠近飞船”“该位置不可用”这些写死在游戏代码里，表里没有。游戏不让改代码，所以改它的判定结果：
+// 判定函数开头总要经导入表调用系统的栈检查，把那一格换成 nms_placeProbe；认出是它调的，就把它的返回地址换掉，
+// 于是判定刚结束、预览变色和放下之前，先到 nms_placeAfter 看一眼。别处调用栈检查只多一次比较
+extern "C" {
+__attribute__((visibility("hidden"))) void *nms_placeCall, *nms_placeBack, *nms_placeReal;   // 要认的调用处（空为关闭）、判定函数原来的返回地址、真正的栈检查
+__attribute__((visibility("hidden"))) char *nms_placeObject;                                  // 正在判定的摆放对象
+__attribute__((visibility("hidden"))) int nms_placeWas;
+__attribute__((visibility("hidden"))) void nms_placeProbe();
+__attribute__((visibility("hidden"), used)) void nms_placeAfter();
+}
+// 栈检查只许动 x16、x17 和比较标志。结果先写成 0x7F：判定函数没走到判定就返回时，由此知道要放回原值
+asm(R"(
+.text
+.p2align 2
+.private_extern _nms_placeProbe
+.globl _nms_placeProbe
+_nms_placeProbe:
+    adrp x17, _nms_placeCall@PAGE
+    ldr x17, [x17, _nms_placeCall@PAGEOFF]
+    cmp x30, x17
+    b.ne 1f
+    ldr x17, [x29, #8]
+    adrp x16, _nms_placeBack@PAGE
+    str x17, [x16, _nms_placeBack@PAGEOFF]
+    adrp x16, _nms_placeObject@PAGE
+    str x1, [x16, _nms_placeObject@PAGEOFF]
+    ldr w17, [x1, #0x368]
+    adrp x16, _nms_placeWas@PAGE
+    str w17, [x16, _nms_placeWas@PAGEOFF]
+    mov w17, #0x7f
+    str w17, [x1, #0x368]
+    adr x17, 2f
+    str x17, [x29, #8]
+1:  adrp x17, _nms_placeReal@PAGE
+    ldr x17, [x17, _nms_placeReal@PAGEOFF]
+    br x17
+2:
+    sub sp, sp, #0x20
+    str x0, [sp]
+    str q0, [sp, #0x10]
+    bl _nms_placeAfter
+    ldr q0, [sp, #0x10]
+    ldr x0, [sp]
+    add sp, sp, #0x20
+    adrp x30, _nms_placeBack@PAGE
+    ldr x30, [x30, _nms_placeBack@PAGEOFF]
+    ret
+)");
+static const int kVerdict = 0x368, kVerdictText = 0x36C, kFine = 0x1A;   // 判定结果、提示文字，可以放
+static const int kWire = 0xB40;                                          // 建造总设置里的电线最大长度
+static struct {
+    void **slot;                    // 导入表里栈检查那一格
+    void *call;                     // 判定函数调用它之后的返回地址
+    void (*fine)(void *, bool, int, void *);
+    int (*allow)(void *, const void *, const void *);
+    const void *(*product)(const void *, const void *);
+    int (*canMake)(const void *, const void *);
+    bool (*free)(const void *);
+    char *settings;
+    float wire;                     // 电线长度原值，0 表示没改过
+} gPlace;
+static std::string gLooseProblem = "还没检查";   // 非空时只停用“放宽摆放判定”
+
+// 游戏只留下编号最小的那个原因，会盖住后面的。放开靠前的原因之前，把被盖住又不能放开的两项补查一遍：材料够不够、所有基地的总量到没到顶
+static bool restFine(char *p, const void *entry, char *game) {
+    auto at = [&](int o) { return *reinterpret_cast<uint32_t *>(p + o); };
+    if (gPlace.allow(gBuildManager, entry, p) != kFine) return false;   // 这里本来就不许建这种部件，或者不在任何基地里
+    bool moving = at(0xA4) == 2 && at(0x448) >= 0x80000 && (at(0x448) & 0x7FFFF) != 0x7FFFF;
+    if (!(p[0xA1] & 1) && !moving) {
+        for (int o : {0x550, 0x554, 0x558, 0x55C, 0x568, 0x56C, 0x570, 0x574, 0x578, 0x57C, 0x580, 0x584})
+            if (at(o)) return false;   // 用的是另外指定的物品，材料不好核对
+        const void *item = gPlace.product(gBuildManager, entry);
+        if (item && !gPlace.canMake(game + 0xAAD0, item) && !gPlace.free(game + 0x311D00)) return false;
+    }
+    int parts = 0, weight = 0;
+    char **bases = *reinterpret_cast<char ***>(game + 0x316E90);
+    for (int i = 0, n = *reinterpret_cast<uint16_t *>(game + 0x316E8C); i < n; i++) {
+        if (!bases[i]) continue;
+        uint32_t type = *reinterpret_cast<uint32_t *>(bases[i] + 0x23C);
+        if (type > 16 || !(0x1D043 >> type & 1)) continue;
+        parts += *reinterpret_cast<int *>(bases[i] + 0x310);
+        weight += *reinterpret_cast<int *>(bases[i] + 0x314);
+    }
+    return weight <= 0x5207 && parts <= 0x61A7;
+}
+
+// 原因编号：1 生态不对，0xB 超出范围，0x11 位置不可用，0x12 要对齐到部件，0x13 要放在地形上，0x14 要连着建筑，0x15 碰到东西，0x16 太靠近飞船，0x17 玩家挡着，0x19 地点无法访问。
+// 其余的保留：留言信标、水上水下和数量（各有开关）、别人的基地和定居点、电网类型、材料、总量、要放在矿物上、护卫舰连接
+static bool mayPlace(char *p, int why) {
+    if (why != 1 && why != 0xB && why != 0x19 && !(why >= 0x11 && why <= 0x17)) return false;
+    char **ref = *reinterpret_cast<char ***>(p + 0xA8), *entry = ref ? *ref : nullptr, *game = G.gameState(G.app);
+    if (!entry || !game || entry[kHull]) return false;
+    uint16_t base = *reinterpret_cast<uint16_t *>(p + 0x444);
+    if (base != 0xFFFF) {
+        char **bases = *reinterpret_cast<char ***>(game + 0x316E90);
+        if (base >= *reinterpret_cast<uint32_t *>(game + 0x316E8C) || !bases[base]) return false;
+        if ((*reinterpret_cast<uint32_t *>(bases[base] + 0x23C) & ~3u) == 0xC) return false;   // 护卫舰：拼错了会断开，不碰
+    }
+    std::string id = shortId(entry + kPartId);
+    if ((id == "BASE_FLAG" || id == "SB_BEACON") && (why == 0xB || why == 0x19)) return false;   // 基地电脑只放宽飞船、玩家这类
+    return why >= 0x11 || restFine(p, entry, game);
+}
+
+void nms_placeAfter() {
+    char *p = nms_placeObject;
+    int &why = *reinterpret_cast<int *>(p + kVerdict);
+    if (why == 0x7F) why = nms_placeWas;
+    else if (mayPlace(p, why)) gPlace.fine(p, true, kFine, p + kVerdictText);
+}
+
+// 找到判定函数开头调用栈检查的地方：先存好 x29、x30，再 adrp x16；ldr x16, [x16, #格]；blr x16
+static void checkLoose() {
+    std::string lost;
+    auto get = [&](const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到摆放判定相关的函数";
+        return p;
+    };
+    auto *judge = static_cast<uint32_t *>(get("_ZN22cGcBaseBuildingManager19UpdatePlacementModeER30cGcBaseBuildingPlayerPlacementf"));
+    void *fine = get("_ZN30cGcBaseBuildingPlayerPlacement16SetValidPositionEb23eInvalidPlacementReasonRNS_25sInvalidPlacementMetadataE");
+    void *place = get("_ZN22cGcBaseBuildingManager21CheckPlacementAllowedER30cGcBaseBuildingPlayerPlacement");
+    gPlace.fine = reinterpret_cast<decltype(gPlace.fine)>(fine);
+    gPlace.allow = reinterpret_cast<decltype(gPlace.allow)>(get("_ZN22cGcBaseBuildingManager23CanGenerallyBuildObjectEPK20cGcBaseBuildingEntryRK10cTkVector3"));
+    gPlace.product = reinterpret_cast<decltype(gPlace.product)>(get("_ZNK22cGcBaseBuildingManager10GetProductERK20cGcBaseBuildingEntry"));
+    gPlace.canMake = reinterpret_cast<decltype(gPlace.canMake)>(get("_ZNK14cGcPlayerState15GetNumBuildableERK14cGcProductData"));
+    gPlace.free = reinterpret_cast<decltype(gPlace.free)>(get("_ZNK21cGcDifficultySettings14IsCraftingFreeEv"));
+    gPlace.settings = static_cast<char *>(get("gGcBuildingGlobals"));
+    void *real = dlsym(RTLD_DEFAULT, "__chkstk_darwin");
+    gLooseProblem = !gBuildProblem.empty() ? gBuildProblem : !real ? "系统里找不到栈检查函数" : lost;
+    if (!gLooseProblem.empty()) return;
+    bool framed = false;
+    for (int i = 0; i < 16 && !gPlace.call; i++) {
+        framed = framed || (i && (judge[i] & 0xFFC003FF) == 0x910003FD && (judge[i - 1] & 0xFFC07FFF) == 0xA9007BFD && (judge[i] >> 10 & 0xFFF) == (judge[i - 1] >> 15 & 0x7F) * 8);
+        if ((judge[i] & 0x9F00001F) != 0x90000010 || (judge[i + 1] & 0xFFC003FF) != 0xF9400210 || judge[i + 2] != 0xD63F0200) continue;
+        int64_t pages = static_cast<int64_t>(static_cast<uint64_t>((judge[i] >> 5 & 0x7FFFF) << 2 | (judge[i] >> 29 & 3)) << 43) >> 43;
+        gPlace.slot = reinterpret_cast<void **>((reinterpret_cast<intptr_t>(judge + i) & ~intptr_t(0xFFF)) + pages * 4096 + (judge[i + 1] >> 10 & 0xFFF) * 8);
+        gPlace.call = judge + i + 3;
+    }
+    void *now = nullptr;
+    if (!gPlace.call || !framed || !peekMemory(gPlace.slot, &now, 8) || now != real) { gLooseProblem = "摆放判定的开头变了"; return; }
+    if (getenv("NMS_LIVE_MOCK")) return;
+    auto need = [&](void *fn, int bytes, std::initializer_list<uint32_t> want, const char *what) {
+        for (uint32_t v : want)
+            if (!contains(fn, bytes / 4, v)) gLooseProblem = std::string(what) + "的位置对不上";
+    };
+    need(judge, 0x330, {0x52800328, 0xB9036A68}, "判定结果");             // 开始判定时先写 0x19
+    need(fine, 0x78, {0x52800348, 0xB9036808, 0x390DB01F, 0x390FAC1F, 0xB903EC1F}, "判定结果");
+    need(place, 0x11D8, {0x79488A75, 0xF9405668, 0x39428668, 0xB9444A68, 0xF942AE61, 0x9115A269}, "摆放对象");
+    need(place, 0x11D8, {0x52955A08, 0x914C4408, 0x91340100}, "材料核对");
+    need(place, 0x11D8, {0x914C5808, 0x795D1916, 0xF9474908, 0xB9423D09, 0x529A087A, 0x72A0003A, 0xB9431509, 0xB9431108, 0x528A40E8, 0x528C34E8}, "基地总量");
+    need(place, 0x11D8, {0xBD4B42A1}, "电线长度");
+}
+
+// 返回空表示办好了
+static std::string setLoose(bool on) {
+    float &wire = *reinterpret_cast<float *>(gPlace.settings + kWire);
+    if (on && *gPlace.slot != reinterpret_cast<void *>(nms_placeProbe)) {   // 只换一次，之后开关只看 nms_placeCall
+        nms_placeReal = *gPlace.slot;
+        mach_vm_address_t page = reinterpret_cast<mach_vm_address_t>(gPlace.slot) & ~mach_vm_address_t(vm_page_size - 1);
+        bool shut = !writable(gPlace.slot);
+        if (shut && mach_vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) return "系统不让接入摆放判定";
+        __atomic_store_n(gPlace.slot, reinterpret_cast<void *>(nms_placeProbe), __ATOMIC_RELEASE);
+        if (shut) mach_vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ);
+    }
+    if (on && !gPlace.wire && wire > 1 && wire < 10000) gPlace.wire = wire, wire = 100000;
+    if (!on && gPlace.wire) wire = gPlace.wire, gPlace.wire = 0;
+    __atomic_store_n(&nms_placeCall, on ? gPlace.call : nullptr, __ATOMIC_RELEASE);
+    return "";
+}
 
 static void checkBuild() {
     std::string lost;
@@ -2088,9 +2262,6 @@ static void checkBuild() {
     need(limit, 0x78C, {0xB9400000 | kRegionLimit / 4 << 10 | 1 << 5 | 8, 0xB9400000 | kPlanetLimit / 4 << 10 | 1 << 5 | 8, 0x91000000 | 0x25C << 10 | 21 << 5 | 9, 0x91000000 | 0x270 << 10 | 21 << 5 | 8,
                         0x91000000 | 0x254 << 10 | 21 << 5 | 8}, "数量上限");
 }
-
-static bool startsWith(const std::string &s, const std::string &head) { return s.compare(0, head.size(), head) == 0; }
-static std::string shortId(const char *p) { return std::string(p, strnlen(p, 16)); }
 
 static bool keeps(const char *list, const std::string &id, const std::string &groups, bool hull) {
     for (const char *p = list; *p;) {
@@ -2154,6 +2325,11 @@ static std::string setBuild(int on) {
         if (!bad.empty()) return fail(bad + "，没有改动任何东西");
         memset(gBuildParts, 0, sizeof gBuildParts);
     }
+    if (on >= 0) {
+        bool loose = on >> kLoose & 1;
+        std::string bad = !loose && !gPlace.wire && !nms_placeCall ? "" : !gLooseProblem.empty() ? "放宽摆放判定与当前游戏版本不兼容，已停用：" + gLooseProblem : setLoose(loose);
+        if (!bad.empty()) return fail(bad + "。没有改动任何东西");
+    }
     bool first = !*std::max_element(gBuildParts, gBuildParts + kBuildKinds);
     if (on >= 0 || first) {
         char usual[2][32];
@@ -2189,7 +2365,7 @@ static std::string setBuild(int on) {
     }
     std::string out = "{\"ok\":true,\"on\":" + std::to_string(gBuildOn) + ",\"total\":" + std::to_string(parts.size) + ",\"parts\":[";
     for (int k = 0; k < kBuildKinds; k++) out += (k ? "," : "") + std::to_string(gBuildParts[k]);
-    return out + "]}";
+    return out + "],\"loose\":" + quote(gLooseProblem) + "}";
 }
 
 // ---------------------------------------------------------------- 本机网页服务
@@ -2342,6 +2518,8 @@ static void onFrame() {
         if (!gSeekProblem.empty()) say("找行星停用：%s", gSeekProblem.c_str());
         checkBuild();
         if (!gBuildProblem.empty()) say("建造互通停用：%s", gBuildProblem.c_str());
+        checkLoose();
+        if (gBuildProblem.empty() && !gLooseProblem.empty()) say("放宽摆放判定停用：%s", gLooseProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
