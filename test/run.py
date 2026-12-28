@@ -354,13 +354,19 @@ try:
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
     # 建造互通：真读一遍模拟游戏里的建造表
-    def dive(v=None): return json.loads(http("/api/dive" + ("" if v is None else f"?speed={v}"), "GET" if v is None else "POST", {} if v is None else {"X-NMS-Live": "1"})[1])
-    r = dive(); ok("下潜：读取不改动", r.get("push") == 30 and r["speed"] == 85, r)
-    r = dive(1000); ok("下潜：调到 1000", abs(r["push"] - 30 * 1000 / 85.2) < .01 and dive()["speed"] == 1000, r)
-    r = dive(300); ok("下潜：再改按原值算，不叠加", abs(r["push"] - 30 * 300 / 85.2) < .01, r)
-    for v in ("-1", "100001", "x", ""): ok(f"下潜：拒绝 {v or '空'}", "只能是" in dive(v).get("error", "") and dive()["speed"] == 300)
-    ok("下潜：没有面板标记不能改", http("/api/dive?speed=500", "POST")[0] == 403 and dive()["speed"] == 300)
-    r = dive(0); ok("下潜：还原为原值", r["push"] == 30, r)
+    def dive(up=None, v=None): return json.loads(http("/api/dive" + ("" if up is None else f"?up={up}&speed={v}"), "GET" if up is None else "POST", {} if up is None else {"X-NMS-Live": "1"})[1])
+    def swim(way):   # 按住一会儿，返回稳定速度、潜艇和陆地车的最高速度
+        game(("swim", 0, 0, 0, 0, way)); time.sleep(.6); w, *r = map(float, open(T + "/swim").read().split()); assert w == way; return r
+    near = lambda a, b: abs(a - b) < abs(b) * .02; SLOW = 57.1   # 没装引擎升级时，上浮原速会被最高速度限制压低一点（装了约 61.5）
+    r = dive(); ok("升降：读取不改动", r.get("speed") == [85, 62] and r["usual"] == [True, True] and near(swim(-1)[0], -85.2) and near(swim(1)[0], SLOW), r)
+    r = dive(0, 1000); ok("下潜：调到 1000，上浮不变", r["speed"] == [1000, 62] and near(swim(-1)[0], -1000) and near(swim(1)[0], SLOW) and swim(1)[1:] == [22, 22], r)
+    r = dive(0, 300); ok("下潜：再改按原值算，不叠加", r["speed"][0] == 300 and near(swim(-1)[0], -300), r)
+    r = dive(1, 1000); up = swim(1); ok("上浮：调到 1000，最高速度跟着放开", r["speed"] == [300, 1000] and near(up[0], 1000) and up[1] > 400 and up[2] == 22, (r, up))
+    ok("上浮：松开或下潜时最高速度还原", swim(0)[1] == 22 and swim(-1)[1] == 22)
+    r = dive(1, 100000); ok("上浮：再改按原值算，不叠加", near(swim(1)[0], 100000) and dive(1, 30)["speed"][1] == 30 and near(swim(1)[0], 30) and swim(1)[1] == 22, r)
+    for a in ((0, "-1"), (0, "100001"), (1, "x"), (1, ""), (2, 5), ("", 5)): ok(f"升降：拒绝 {a}", not dive(*a)["ok"] and dive()["speed"] == [300, 30])
+    ok("升降：没有面板标记不能改", http("/api/dive?up=1&speed=500", "POST")[0] == 403 and dive()["speed"] == [300, 30])
+    dive(1, 1000); swim(1); dive(1, 0); r = dive(0, 0); ok("升降：上浮途中还原也恢复原样", r["usual"] == [True, True] and near(swim(1)[0], SLOW) and swim(1)[1] == 22 and near(swim(-1)[0], -85.2), r); swim(0)
     def build(on=None): return json.loads(http("/api/build" + ("" if on is None else f"?on={on}"), "GET" if on is None else "POST", {} if on is None else {"X-NMS-Live": "1"})[1])
     def table(): time.sleep(.1); return open(T + "/parts", "rb").read()
     def part(d, i): d = d[i * 0x2B8:][:0x2B8]; return lambda at: int.from_bytes(d[at:at + 4], "little") if at < 0x28C else d[at]

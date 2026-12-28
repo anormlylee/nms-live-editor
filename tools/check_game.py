@@ -11,7 +11,7 @@ far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPoint
 seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour|12GenerateInfo)", n)}   # 找行星用的，对不上只停用这一项
 build = {n for n in names if re.search("cGcBaseBuilding|16BaseObjectLimits", n)}   # 基地建造互通用的，对不上只停用这一项
 loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|BuildingManager10GetProduct|15GetNumBuildable|14IsCraftingFree|gGcBuildingGlobals", n)}   # 放宽摆放判定用的，对不上只停用这一个开关
-dive = {n for n in names if re.search("23UpdateUnderwaterControl|gGcVehicleGlobals", n)}   # 潜艇下潜速度用的，对不上只停用这一项
+dive = {n for n in names if re.search("cGcVehicleComponent(23UpdateUnderwaterControl|13UpdateControl|E12GetComponent|E16GetNumComponents)|gGcVehicleGlobals", n)}   # 潜艇升降速度用的，对不上只停用这一项
 build -= loose; names -= text | chat | hot | far | seek | build | loose | dive
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
@@ -87,10 +87,13 @@ with tempfile.TemporaryDirectory() as t:
             binds = subprocess.run(["dyld_info", "-fixups", thin], capture_output=True, text=True).stdout
             base = int(re.search(r"segname __TEXT\n\s+vmaddr (0x[0-9a-f]+)", subprocess.run(["otool", "-l", thin], capture_output=True, text=True).stdout)[1], 16)
             if not any(re.search(rf"0x0*{a:X}\s+bind\s+\S*/___chkstk_darwin", binds) for a in (slot, slot + base)): plost += ["导入表里的栈检查"]
-    # 潜艇下潜速度：按住下潜键时，从载具全局参数的 0xE0C 读推力
+    # 潜艇升降速度：下潜、上浮推力在载具全局参数的 0xE0C、0xE18，参数表在组件的 0x40，最高速度在表的 0x388、水下推力在 0x390，升降输入在组件的 0x168C
     dlost = sorted(dive - sym.keys())
     if not dlost:
-        f = open(thin, "rb"); f.seek(sym[next(n for n in dive if "Control" in n)] + 0xBC8); dlost += [] if array.array("I", f.read(4))[0] == 0xBD4E0F21 else ["下潜推力的指令"]; f.close()
+        f = open(thin, "rb"); f.seek(sym[next(n for n in dive if "23Update" in n)]); w = array.array("I", f.read(0x1754))
+        dlost += [k for k, at, v in (("下潜推力", 0xBC8, 0xBD4E0F21), ("上浮推力", 0xB4C, 0x91386328), ("参数表", 0x89C, 0xF9402268), ("最高速度", 0x8A4, 0x52807109)) if w[at // 4] != v]
+        f.seek(sym[next(n for n in dive if "13Update" in n)]); w = array.array("I", f.read(0x1400)); f.close()
+        dlost += [k for k, v in (("升降输入", 0xBD168E60), ("水下推力", 0xBD439100)) if v not in w]
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
     slost = sorted(seek - sym.keys())
     if not slost:
@@ -159,5 +162,5 @@ print("按符文查星球：" + ("兼容" if not hlost and not flost else "不�
 print("找行星：" + ("兼容" if not hlost and not flost and not slost else "不兼容，会自动停用这一项：" + "、".join(slost or ["按符文查星球那一项不兼容"])))
 print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自动停用这一项：" + "、".join(blost)))
 print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
-print("潜艇下潜速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
+print("潜艇升降速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
 sys.exit(not good)

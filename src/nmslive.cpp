@@ -2220,33 +2220,74 @@ static void checkLoose() {
     need(place, 0x11D8, {0xBD4B42A1}, "电线长度");
 }
 
-// ---------------------------------------------------------------- 大鹦鹉螺下潜速度
-// 按住下潜键时的推力是载具全局参数里的固定值，全游戏只有潜艇操控一处读它；阻力与速度成正比，所以稳定速度与推力成正比。
-constexpr int kDive = 0xE0C, kDiveMost = 100000;
-constexpr float kDiveUsual = 85.2f;   // 原值下实测的稳定速度（ku/小时）
-static float *gDive = nullptr, gDiveWas = 0;
+// ---------------------------------------------------------------- 大鹦鹉螺下潜、上浮速度
+// 按住下潜或上浮键时的推力是载具全局参数里的两个固定值，全游戏只有潜艇操控一处读它们；阻力与速度成正比，所以稳定速度与推力成正比。
+// 上浮还受潜艇自身的最高速度限制（到七成就开始减推力），前进也用同一个上限，所以只在正在上浮的那几帧把它放开，松开就还原。
+constexpr int kPush[2] = {0xE0C, 0xE18}, kDiveMost = 100000;   // 下潜、上浮
+constexpr float kPushUsual[2] = {85.2f, 61.5f};   // 原值下的稳定速度（ku/小时）：下潜是实测，上浮按同一阻力算出
+constexpr int kSubData = 0x40, kSubInput = 0x168C, kSubTop = 0x388, kSubThrust = 0x390;   // 载具组件里：参数表、升降输入（下潜 -1，上浮 1，已平滑）；参数表里：最高速度（米/秒）、水下推力（只有潜艇大于 0）
+static float *gPush[2] = {}, gPushWas[2] = {}, gPushTo[2] = {};   // gPushTo 为 0 表示原速
+static float *gTop = nullptr, gTopWas = 0;   // 正放开着的那个上限
+static int (*gSubCount)() = nullptr;
+static char *(*gSubAt)(int) = nullptr;
 static std::string gDiveProblem = "还没核对";
 
 static void checkDive() {
     auto *all = static_cast<char *>(dlsym(RTLD_DEFAULT, "gGcVehicleGlobals"));
-    void *fn = dlsym(RTLD_DEFAULT, "_ZN19cGcVehicleComponent23UpdateUnderwaterControlERK10cTkVector2RfS3_S3_f");
-    if (!all || !fn) { gDiveProblem = "找不到潜艇操控相关的位置"; return; }
-    if (!getenv("NMS_LIVE_MOCK") && static_cast<uint32_t *>(fn)[0xBC8 / 4] != 0xBD4E0F21) { gDiveProblem = "潜艇操控的代码变了"; return; }
-    gDive = reinterpret_cast<float *>(all + kDive);
+    auto *fn = static_cast<uint32_t *>(dlsym(RTLD_DEFAULT, "_ZN19cGcVehicleComponent23UpdateUnderwaterControlERK10cTkVector2RfS3_S3_f"));
+    void *control = dlsym(RTLD_DEFAULT, "_ZN19cGcVehicleComponent13UpdateControlEf");
+    gSubCount = reinterpret_cast<decltype(gSubCount)>(dlsym(RTLD_DEFAULT, "_ZN16cTkComponentPoolI19cGcVehicleComponentE16GetNumComponentsEv"));
+    gSubAt = reinterpret_cast<decltype(gSubAt)>(dlsym(RTLD_DEFAULT, "_ZN16cTkComponentPoolI19cGcVehicleComponentE12GetComponentEi"));
+    if (!all || !fn || !control || !gSubCount || !gSubAt) { gDiveProblem = "找不到潜艇操控相关的位置"; return; }
+    if (!getenv("NMS_LIVE_MOCK")) {
+        bool same = fn[0xBC8 / 4] == 0xBD4E0F21 && fn[0xB4C / 4] == 0x91386328 && fn[0x89C / 4] == 0xF9402268 && fn[0x8A4 / 4] == 0x52807109;   // 下潜推力、上浮推力、参数表、最高速度
+        if (!same || !contains(control, 0x1400 / 4, 0xBD168E60) || !contains(control, 0x1400 / 4, 0xBD439100)) { gDiveProblem = "潜艇操控的代码变了"; return; }   // 升降输入、水下推力
+    }
+    for (int k = 0; k < 2; k++) gPush[k] = reinterpret_cast<float *>(all + kPush[k]);
     gDiveProblem.clear();
 }
 
-// speed 为 0 还原，小于 0 只查看
-static std::string setDive(int speed) {
-    if (!gDiveProblem.empty()) return fail("下潜速度与当前游戏版本不兼容：" + gDiveProblem);
-    if (!gDiveWas) {
-        if (!(*gDive > 0.01f && *gDive < 10000)) return fail("下潜推力读出来不对，没有改动");
-        gDiveWas = *gDive;
+static void topBack() {
+    float now;
+    if (gTop && peekMemory(gTop, &now, 4) && now != gTopWas) *gTop = gTopWas;
+    gTop = nullptr;
+}
+
+// 每帧：正在上浮就放开最高速度，否则还原
+static void riseFrame() {
+    if (!(gPushTo[1] > kPushUsual[1])) { if (gTop) topBack(); return; }
+    float *top = nullptr;
+    for (int i = 0, n = std::min(gSubCount(), 64); i < n && !top; i++) {
+        char *sub = gSubAt(i), *data = nullptr;
+        float input, thrust;
+        if (sub && peekMemory(sub + kSubInput, &input, 4) && input > 0.02f && peekMemory(sub + kSubData, &data, 8) && data && peekMemory(data + kSubThrust, &thrust, 4) && thrust > 0) top = reinterpret_cast<float *>(data + kSubTop);
     }
-    if (speed >= 0) *gDive = speed ? gDiveWas * (speed / kDiveUsual) : gDiveWas;
-    char out[160];
-    snprintf(out, sizeof out, "{\"ok\":true,\"speed\":%.0f,\"push\":%.4f,\"usual\":%.4f}", *gDive / gDiveWas * kDiveUsual, *gDive, gDiveWas);
-    say("下潜速度：%s", out);
+    if (top != gTop) {
+        topBack();
+        float was;
+        if (!top || !peekMemory(top, &was, 4) || !(was > 0.1f && was < 10000) || !writable(top)) return;
+        gTop = top;
+        gTopWas = was;
+    }
+    if (gTop) *gTop = std::max(gTopWas, gPushTo[1] / 3.6f / 0.6f);
+}
+
+// speed 为 0 还原，小于 0 只查看；up 为 1 改上浮
+static std::string setDive(int up, int speed) {
+    if (!gDiveProblem.empty()) return fail("潜艇升降速度与当前游戏版本不兼容：" + gDiveProblem);
+    for (int k = 0; k < 2 && !gPushWas[k]; k++) {
+        if (!(*gPush[k] > 0.01f && *gPush[k] < 10000)) return fail("潜艇推力读出来不对，没有改动");
+        gPushWas[k] = *gPush[k];
+    }
+    if (speed >= 0) {
+        gPushTo[up] = speed;
+        *gPush[up] = speed ? gPushWas[up] * (speed / kPushUsual[up]) : gPushWas[up];
+        riseFrame();
+    }
+    char out[200];
+    auto now = [](int k) { return *gPush[k] / gPushWas[k] * kPushUsual[k]; };
+    snprintf(out, sizeof out, "{\"ok\":true,\"speed\":[%.0f,%.0f],\"usual\":[%s,%s]}", now(0), now(1), *gPush[0] == gPushWas[0] ? "true" : "false", *gPush[1] == gPushWas[1] ? "true" : "false");
+    if (speed >= 0) say("潜艇升降速度：%s", out);
     return out;
 }
 
@@ -2502,12 +2543,13 @@ static void handle(int fd) {
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     if (build && method == "POST" && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
-    int speed = -1;
+    int speed = -1, up = 0;
+    if (dive && method == "POST" && (!num(args, "up", up) || up < 0 || up > 1)) return reply(fd, 200, json, fail("要说明改下潜还是上浮"));
     if (dive && method == "POST" && (!num(args, "speed", speed) || speed < 0 || speed > kDiveMost)) return reply(fd, 200, json, fail("速度只能是 0 到 " + std::to_string(kDiveMost)));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : dive ? setDive(speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -2559,7 +2601,7 @@ static void onFrame() {
         checkLoose();
         if (gBuildProblem.empty() && !gLooseProblem.empty()) say("放宽摆放判定停用：%s", gLooseProblem.c_str());
         checkDive();
-        if (!gDiveProblem.empty()) say("下潜速度停用：%s", gDiveProblem.c_str());
+        if (!gDiveProblem.empty()) say("潜艇升降速度停用：%s", gDiveProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),
@@ -2568,6 +2610,7 @@ static void onFrame() {
     }
     pump();
     keepLocked();
+    riseFrame();
     seekFrame();
     textFrame();
     chatFrame();

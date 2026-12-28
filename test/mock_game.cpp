@@ -351,6 +351,7 @@ static void put(int c, int s, const char *id, int x, int y, int n, int max, int 
     cGcInventoryElement e{}; strcpy(e.id, id); e.x = x; e.y = y; e.amount = n; e.max = max; e.type = type; e.inst = 1; pick(c, s)->Add(e); }
 // 测试用：执行命令文件里的动作，做完删掉文件。use 扣数量（扣光就清空格子），swap 换成别的物品，state 切换程序状态
 static void tryPlace(int, int, int, int, int, const char *);
+static int gSwim = 0;   // 按着的升降键：-1 下潜，1 上浮
 static void obey() {
     static std::string path = std::string(getenv("HOME") ?: ".") + "/cmd"; FILE *f = fopen(path.c_str(), "r"); if (!f) return;
     char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
@@ -358,6 +359,7 @@ static void obey() {
         if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(); continue; }
         if (!strcmp(op, "chat")) { gInput[0x38] = n; continue; }
         if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
+        if (!strcmp(op, "swim")) { gSwim = n; continue; }
         if (!strcmp(op, "place")) { tryPlace(c, s, x, y, n, id); continue; }
         auto *e = find(pick(c, s), x, y); if (!e) continue;
         if (!strcmp(op, "swap")) { strncpy(e->id, id, 16); e->amount = n; }
@@ -406,9 +408,26 @@ static void buildTable() {
 // 摆放判定：开头照真实游戏那样先查栈再干活。why 是判定出的原因；返回预览看到的结果，并检查保存的寄存器没被弄乱
 __attribute__((visibility("default"), used)) char gGcBuildingGlobals[0x1000];
 extern "C" __attribute__((visibility("default"), used)) char gGcVehicleGlobals[0x1000] = {};
-__attribute__((constructor)) static void divePush() { *reinterpret_cast<float *>(gGcVehicleGlobals + 0xE0C) = 30; }
+__attribute__((constructor)) static void divePush() { *reinterpret_cast<float *>(gGcVehicleGlobals + 0xE0C) = 18; *reinterpret_cast<float *>(gGcVehicleGlobals + 0xE18) = 13; }
 __attribute__((visibility("default"), used)) void diveControl() __asm__("__ZN19cGcVehicleComponent23UpdateUnderwaterControlERK10cTkVector2RfS3_S3_f");
 void diveControl() {}
+__attribute__((visibility("default"), used)) void subControl() __asm__("__ZN19cGcVehicleComponent13UpdateControlEf");
+void subControl() {}
+// 两辆载具：0 是陆地车（水下推力为 0），1 是潜艇。升降按真实游戏的公式和参数算
+static char gCar[2][0x2700], gCarData[2][0x400]; static float gSpeed = 0;
+extern "C" __attribute__((visibility("default"), used)) int subCount() __asm__("__ZN16cTkComponentPoolI19cGcVehicleComponentE16GetNumComponentsEv"); int subCount() { return 2; }
+extern "C" __attribute__((visibility("default"), used)) char *subAt(int) __asm__("__ZN16cTkComponentPoolI19cGcVehicleComponentE12GetComponentEi"); char *subAt(int i) { return gCar[i]; }
+static float &num4(char *p, int at) { return *reinterpret_cast<float *>(p + at); }
+static void swim() {
+    for (int i = 0; i < 2; i++) { char *d = gCarData[i]; memcpy(gCar[i] + 0x40, &d, 8); if (!num4(d, 0x388)) num4(d, 0x388) = 22; num4(d, 0x390) = i ? 10 : 0; num4(gCar[i], 0x168C) = gSwim; }
+    float top = num4(gCarData[1], 0x388), sum = 0;
+    for (int n = 0; n < 60; n++) {
+        float q = std::min(1.f, std::max(0.f, (gSpeed - .7f * top) / (.3f * top)));
+        gSpeed += .016f * ((gSwim > 0 ? num4(gGcVehicleGlobals, 0xE18) * (1 - q) : gSwim < 0 ? -num4(gGcVehicleGlobals, 0xE0C) * std::min(1.f, 1 - std::min(0.f, q)) : 0) - .76f * gSpeed); sum += gSpeed;
+    }
+    std::string to = std::string(getenv("HOME") ?: ".") + "/swim"; FILE *f = fopen((to + "~").c_str(), "w");
+    if (f) { fprintf(f, "%d %g %g %g", gSwim, double(gSpeed * 3.6f), double(top), double(num4(gCarData[0], 0x388))); fclose(f); rename((to + "~").c_str(), to.c_str()); }
+}
 int cGcPlayerState::GetNumBuildable(const cGcProductData &) const { return gStuff; }
 struct cGcDifficultySettings { X bool IsCraftingFree() const; }; bool cGcDifficultySettings::IsCraftingFree() const { return gFree; }
 const cGcProductData *cGcBaseBuildingManager::GetProduct(const cGcBaseBuildingEntry &) const { return reinterpret_cast<const cGcProductData *>(data); }
@@ -477,5 +496,5 @@ int main(int argc, char **argv) {
     delete gGone;   // 登记后又注销的输入组件，不该再收到结果
     cTkUserServiceSteam u{}; volatile int junk = 0;
     *reinterpret_cast<uint32_t *>(gInput + 0x1F0) = 4; *reinterpret_cast<uint32_t **>(gInput + 0x1F8) = gChars;
-    for (;;) { takeChars(); obey(); look(); showParts(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
+    for (;;) { takeChars(); obey(); look(); showParts(); swim(); u.Update(.016f); crashHandlerLike(&junk); usleep(16000); }
 }

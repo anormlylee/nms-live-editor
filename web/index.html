@@ -94,7 +94,7 @@ function tree(){
   return[{id:'inventory',name:'物品&技术栏',kids:[...of('suit').map(leaf),...dir('ships','飞船',of('ship').map(leaf)),...dir('tools','多用途工具',of('tool').map(leaf)),
       ...dir('vehicles','载具',of('vehicle').map(g=>({...leaf(g),now:false}))),
       ...dir('freighters','货船',[...body.length?[{key:'freighter',name:'本体',stores:body}]:[],...boxes.length?[{key:'boxes',name:'贮藏箱',stores:boxes}]:[]])]},
-    ...state.money?[{key:'money',name:'货币'}]:[],{key:'build',name:'基地建造'},{key:'dive',name:'潜艇下潜'},{key:'seek',name:'找行星'},{key:'hot',name:'找热点'}]
+    ...state.money?[{key:'money',name:'货币'}]:[],{key:'build',name:'基地建造'},{key:'dive',name:'潜艇升降'},{key:'seek',name:'找行星'},{key:'hot',name:'找热点'}]
 }
 const pages=(t=tree())=>t.flatMap(n=>n.kids?pages(n.kids):[n])
 let shut=new Set;try{shut=new Set(JSON.parse(localStorage.shut||'[]'))}catch{}   // 收起的目录，刷新后仍记得
@@ -160,29 +160,30 @@ function drawBuild(){
   $('buildAll').disabled=!build||(build.on&31)===31;$('buildNone').disabled=!build?.on
   $('buildSay').textContent=buildSay||(build?'':'正在读取')
 }
-// 大鹦鹉螺下潜速度：0 表示还原
-const DEEP=100000
+// 大鹦鹉螺下潜、上浮速度：0 表示还原
+const DEEP=100000,SWIM=['下潜','上浮']
 let dive=null,diveSay='',diveBusy=false
-async function askDive(speed){
+async function askDive(up,speed){
   if(diveBusy)return
-  if(speed!==undefined&&(!/^\d+$/.test(speed)||+speed>DEEP)){diveSay=`请输入 1 到 ${DEEP.toLocaleString('en-US')} 之间的整数`;return drawDive()}
+  if(up!==undefined&&(!/^\d+$/.test(speed)||+speed>DEEP)){diveSay=`请输入 1 到 ${DEEP.toLocaleString('en-US')} 之间的整数`;return drawDive()}
   diveBusy=true;let r
-  try{const a=await fetch('/api/dive'+(speed===undefined?'':'?speed='+speed),speed===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}:await a.json()}catch{r={ok:false,error:'连不上游戏'}}
+  const old={ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}
+  try{const a=await fetch('/api/dive'+(up===undefined?'':`?up=${up}&speed=${speed}`),up===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?old:await a.json();if(r.ok&&!Array.isArray(r.speed))r=old}catch{r={ok:false,error:'连不上游戏'}}
   diveBusy=false
-  if(r.ok){dive=r;diveSay=speed===undefined?'':+speed?'已生效，回到游戏里按住下潜键即可。':'已恢复原速。'}else{diveSay=r.error;if(speed===undefined)dive=null}
+  if(r.ok){dive=r;diveSay=up===undefined?'':+speed?`已生效，回到游戏里按住${SWIM[up]}键即可。`:`${SWIM[up]}已恢复原速。`}else{diveSay=r.error;if(up===undefined)dive=null}
   if(group==='dive')drawDive()
 }
 function drawDive(){
   if(!$('diveSay')){
-    const n=el('input',{id:'diveTo',type:'number',min:1,max:DEEP,step:1,placeholder:'ku/小时'}),go=()=>askDive(n.value.trim()||'空')
-    n.setAttribute('aria-label','下潜速度，单位 ku/小时');n.onkeydown=e=>{if(e.key==='Enter')go()}
-    $('main').replaceChildren(el('h2',{textContent:'大鹦鹉螺下潜速度'}),el('div',{className:'money'},el('b',{textContent:'下潜速度'}),el('span',{id:'diveNow'}),n,el('button',{id:'diveGo',className:'go',textContent:'修改',onclick:go}),el('button',{id:'diveBack',textContent:'恢复原速',onclick(){askDive('0')}})),
-      el('div',{className:'bar'},...[300,500,1000,2000,5000].map(v=>el('button',{className:'diveFast',textContent:v,onclick(){n.value=v;askDive(String(v))}}))),
-      el('p',{id:'diveSay',className:'empty'}));$('diveSay').setAttribute('role','status')
+    const row=(t,up)=>{
+      const n=el('input',{id:'diveTo'+up,type:'number',min:1,max:DEEP,step:1,placeholder:'ku/小时'}),go=()=>askDive(up,n.value.trim()||'空')
+      n.setAttribute('aria-label',t+'速度，单位 ku/小时');n.onkeydown=e=>{if(e.key==='Enter')go()}
+      return[el('div',{className:'money'},el('b',{textContent:t+'速度'}),el('span',{id:'diveNow'+up}),n,el('button',{id:'diveGo'+up,className:'go',textContent:'修改',onclick:go}),el('button',{id:'diveBack'+up,textContent:'恢复原速',onclick(){askDive(up,'0')}})),
+        el('div',{className:'bar',style:'margin:8px 0 22px'},...[300,500,1000,2000,5000].map(v=>el('button',{className:'diveFast',textContent:v,onclick(){n.value=v;askDive(up,String(v))}})))]}
+    $('main').replaceChildren(el('h2',{textContent:'大鹦鹉螺升降速度'}),...SWIM.flatMap(row),el('p',{id:'diveSay',className:'empty'}));$('diveSay').setAttribute('role','status')
   }
-  $('diveNow').textContent=dive?`约 ${dive.speed.toLocaleString('en-US')} ku/小时${dive.push===dive.usual?'（原速）':''}`:''
-  for(const b of[$('diveGo'),$('diveTo'),...document.querySelectorAll('.diveFast')])b.disabled=!dive
-  $('diveBack').disabled=!dive||dive.push===dive.usual
+  SWIM.forEach((_,k)=>{$('diveNow'+k).textContent=dive?`约 ${dive.speed[k].toLocaleString('en-US')} ku/小时${dive.usual[k]?'（原速）':''}`:'';$('diveBack'+k).disabled=!dive||dive.usual[k];$('diveGo'+k).disabled=$('diveTo'+k).disabled=!dive})
+  for(const b of document.querySelectorAll('.diveFast'))b.disabled=!dive
   $('diveSay').textContent=diveSay||(dive?'':'正在读取')
 }
 // 找热点：模块给出行星、玩家位置朝向和一定范围内的全部热点，筛选、组合和指路都在网页里算
@@ -511,7 +512,7 @@ function drawSide(){
   const side=$('side')
   side.of='';if(state&&group==='hot')return drawGuide()
   if(state&&group==='build')return side.replaceChildren(el('p',{textContent:'打开后立刻生效，回到游戏里打开建造菜单就能用。这里只改运行中的游戏，不动游戏文件；重启游戏会全部恢复，要用时再打开。'}),el('p',{textContent:'已经摆下的东西会留在存档里，关掉开关也不会消失。部件放到原本不让放的地方，有的可能显示或功能不正常。'}))
-  if(state&&group==='dive')return side.replaceChildren(el('p',{textContent:'只改大鹦鹉螺按住下潜键时的速度，前进和上浮不变，别的载具也不受影响。改完立刻生效，可以边潜边改；重启游戏后恢复原速。'}),el('p',{textContent:'数值按原速约 85 换算，实际速度以游戏里显示的为准。太快时可能撞伤潜艇或穿过海底，快到底时先调低。'}))
+  if(state&&group==='dive')return side.replaceChildren(el('p',{textContent:'只改大鹦鹉螺按住下潜键、上浮键时的速度，单独前进时不变，别的载具也不受影响。改完立刻生效，可以边开边改；重启游戏后恢复原速。'}),el('p',{textContent:'数值按原速（下潜约 85、上浮约 62）换算，实际速度以游戏里显示的为准。太快时可能撞伤潜艇或穿过海底，快到底时先调低。'}))
   if(state&&group==='seek')return drawWorld()
   if(!sel||!state){side.replaceChildren(el('p',{textContent:(group==='money'?'输入数量后点“修改”。':'点一个格子来修改。')+'改动会立刻出现在游戏里，并随游戏存档保存。'}));return}
   const cur=at(sel),s=store(sel),msg=el('p',{id:'msg'})
