@@ -405,6 +405,10 @@ static void buildTable() {
 }
 // 摆放判定：开头照真实游戏那样先查栈再干活。why 是判定出的原因；返回预览看到的结果，并检查保存的寄存器没被弄乱
 __attribute__((visibility("default"), used)) char gGcBuildingGlobals[0x1000];
+extern "C" __attribute__((visibility("default"), used)) char gGcVehicleGlobals[0x1000] = {};
+__attribute__((constructor)) static void divePush() { *reinterpret_cast<float *>(gGcVehicleGlobals + 0xE0C) = 30; }
+__attribute__((visibility("default"), used)) void diveControl() __asm__("__ZN19cGcVehicleComponent23UpdateUnderwaterControlERK10cTkVector2RfS3_S3_f");
+void diveControl() {}
 int cGcPlayerState::GetNumBuildable(const cGcProductData &) const { return gStuff; }
 struct cGcDifficultySettings { X bool IsCraftingFree() const; }; bool cGcDifficultySettings::IsCraftingFree() const { return gFree; }
 const cGcProductData *cGcBaseBuildingManager::GetProduct(const cGcBaseBuildingEntry &) const { return reinterpret_cast<const cGcProductData *>(data); }

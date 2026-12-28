@@ -2220,6 +2220,36 @@ static void checkLoose() {
     need(place, 0x11D8, {0xBD4B42A1}, "电线长度");
 }
 
+// ---------------------------------------------------------------- 大鹦鹉螺下潜速度
+// 按住下潜键时的推力是载具全局参数里的固定值，全游戏只有潜艇操控一处读它；阻力与速度成正比，所以稳定速度与推力成正比。
+constexpr int kDive = 0xE0C, kDiveMost = 100000;
+constexpr float kDiveUsual = 85.2f;   // 原值下实测的稳定速度（ku/小时）
+static float *gDive = nullptr, gDiveWas = 0;
+static std::string gDiveProblem = "还没核对";
+
+static void checkDive() {
+    auto *all = static_cast<char *>(dlsym(RTLD_DEFAULT, "gGcVehicleGlobals"));
+    void *fn = dlsym(RTLD_DEFAULT, "_ZN19cGcVehicleComponent23UpdateUnderwaterControlERK10cTkVector2RfS3_S3_f");
+    if (!all || !fn) { gDiveProblem = "找不到潜艇操控相关的位置"; return; }
+    if (!getenv("NMS_LIVE_MOCK") && static_cast<uint32_t *>(fn)[0xBC8 / 4] != 0xBD4E0F21) { gDiveProblem = "潜艇操控的代码变了"; return; }
+    gDive = reinterpret_cast<float *>(all + kDive);
+    gDiveProblem.clear();
+}
+
+// speed 为 0 还原，小于 0 只查看
+static std::string setDive(int speed) {
+    if (!gDiveProblem.empty()) return fail("下潜速度与当前游戏版本不兼容：" + gDiveProblem);
+    if (!gDiveWas) {
+        if (!(*gDive > 0.01f && *gDive < 10000)) return fail("下潜推力读出来不对，没有改动");
+        gDiveWas = *gDive;
+    }
+    if (speed >= 0) *gDive = speed ? gDiveWas * (speed / kDiveUsual) : gDiveWas;
+    char out[160];
+    snprintf(out, sizeof out, "{\"ok\":true,\"speed\":%.0f,\"push\":%.4f,\"usual\":%.4f}", *gDive / gDiveWas * kDiveUsual, *gDive, gDiveWas);
+    say("下潜速度：%s", out);
+    return out;
+}
+
 // 返回空表示办好了
 static std::string setLoose(bool on) {
     float &wire = *reinterpret_cast<float *>(gPlace.settings + kWire);
@@ -2466,16 +2496,18 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build";
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build", dive = path == "/api/dive";
     int on = -1;
-    if (!(method == "GET" && (state || fit || rolls || hot || seek || build)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || build || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
     if (build && method == "POST" && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
+    int speed = -1;
+    if (dive && method == "POST" && (!num(args, "speed", speed) || speed < 0 || speed > kDiveMost)) return reply(fd, 200, json, fail("速度只能是 0 到 " + std::to_string(kDiveMost)));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : dive ? setDive(speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -2526,6 +2558,8 @@ static void onFrame() {
         if (!gBuildProblem.empty()) say("建造互通停用：%s", gBuildProblem.c_str());
         checkLoose();
         if (gBuildProblem.empty() && !gLooseProblem.empty()) say("放宽摆放判定停用：%s", gLooseProblem.c_str());
+        checkDive();
+        if (!gDiveProblem.empty()) say("下潜速度停用：%s", gDiveProblem.c_str());
         checkText();
         checkChat();
         say("中文输入：命名框%s，聊天框%s", gTextProblem.empty() ? "自检通过" : ("停用（" + gTextProblem + "）").c_str(),

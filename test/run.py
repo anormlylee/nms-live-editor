@@ -354,6 +354,13 @@ try:
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
     # 建造互通：真读一遍模拟游戏里的建造表
+    def dive(v=None): return json.loads(http("/api/dive" + ("" if v is None else f"?speed={v}"), "GET" if v is None else "POST", {} if v is None else {"X-NMS-Live": "1"})[1])
+    r = dive(); ok("下潜：读取不改动", r.get("push") == 30 and r["speed"] == 85, r)
+    r = dive(1000); ok("下潜：调到 1000", abs(r["push"] - 30 * 1000 / 85.2) < .01 and dive()["speed"] == 1000, r)
+    r = dive(300); ok("下潜：再改按原值算，不叠加", abs(r["push"] - 30 * 300 / 85.2) < .01, r)
+    for v in ("-1", "100001", "x", ""): ok(f"下潜：拒绝 {v or '空'}", "只能是" in dive(v).get("error", "") and dive()["speed"] == 300)
+    ok("下潜：没有面板标记不能改", http("/api/dive?speed=500", "POST")[0] == 403 and dive()["speed"] == 300)
+    r = dive(0); ok("下潜：还原为原值", r["push"] == 30, r)
     def build(on=None): return json.loads(http("/api/build" + ("" if on is None else f"?on={on}"), "GET" if on is None else "POST", {} if on is None else {"X-NMS-Live": "1"})[1])
     def table(): time.sleep(.1); return open(T + "/parts", "rb").read()
     def part(d, i): d = d[i * 0x2B8:][:0x2B8]; return lambda at: int.from_bytes(d[at:at + 4], "little") if at < 0x28C else d[at]

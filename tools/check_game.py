@@ -3,7 +3,7 @@ import array, bisect, os, re, subprocess, sys, tempfile
 
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|gGcBuildingGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|gGcBuildingGlobals|gGcVehicleGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
@@ -11,7 +11,8 @@ far = {n for n in names if re.search("CheckUAIsValid|SolarSystemData18ClassPoint
 seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cGcPlanetData11SetDefaults|PlanetGenerator(8ReseedTo|14GenerateBasics|15GenerateWeather|20GenerateScreenFilter|18GenerateSubstances|22GenerateTerrainSetting|15GenerateTerrainE|22GenerateColourPalettes|11GenerateSky|13GenerateWater|17DeriveWaterColour|12GenerateInfo)", n)}   # 找行星用的，对不上只停用这一项
 build = {n for n in names if re.search("cGcBaseBuilding|16BaseObjectLimits", n)}   # 基地建造互通用的，对不上只停用这一项
 loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|BuildingManager10GetProduct|15GetNumBuildable|14IsCraftingFree|gGcBuildingGlobals", n)}   # 放宽摆放判定用的，对不上只停用这一个开关
-build -= loose; names -= text | chat | hot | far | seek | build | loose
+dive = {n for n in names if re.search("23UpdateUnderwaterControl|gGcVehicleGlobals", n)}   # 潜艇下潜速度用的，对不上只停用这一项
+build -= loose; names -= text | chat | hot | far | seek | build | loose | dive
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -20,7 +21,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot | far | seek | build | loose: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot | far | seek | build | loose | dive: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -86,6 +87,10 @@ with tempfile.TemporaryDirectory() as t:
             binds = subprocess.run(["dyld_info", "-fixups", thin], capture_output=True, text=True).stdout
             base = int(re.search(r"segname __TEXT\n\s+vmaddr (0x[0-9a-f]+)", subprocess.run(["otool", "-l", thin], capture_output=True, text=True).stdout)[1], 16)
             if not any(re.search(rf"0x0*{a:X}\s+bind\s+\S*/___chkstk_darwin", binds) for a in (slot, slot + base)): plost += ["导入表里的栈检查"]
+    # 潜艇下潜速度：按住下潜键时，从载具全局参数的 0xE0C 读推力
+    dlost = sorted(dive - sym.keys())
+    if not dlost:
+        f = open(thin, "rb"); f.seek(sym[next(n for n in dive if "Control" in n)] + 0xBC8); dlost += [] if array.array("I", f.read(4))[0] == 0xBD4E0F21 else ["下潜推力的指令"]; f.close()
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
     slost = sorted(seek - sym.keys())
     if not slost:
@@ -154,4 +159,5 @@ print("按符文查星球：" + ("兼容" if not hlost and not flost else "不�
 print("找行星：" + ("兼容" if not hlost and not flost and not slost else "不兼容，会自动停用这一项：" + "、".join(slost or ["按符文查星球那一项不兼容"])))
 print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自动停用这一项：" + "、".join(blost)))
 print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
+print("潜艇下潜速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
 sys.exit(not good)
