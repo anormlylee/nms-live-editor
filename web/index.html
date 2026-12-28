@@ -167,8 +167,7 @@ async function askDive(up,speed){
   if(diveBusy)return
   if(up!==undefined&&(!/^\d+$/.test(speed)||+speed>DEEP)){diveSay=`请输入 1 到 ${DEEP.toLocaleString('en-US')} 之间的整数`;return drawDive()}
   diveBusy=true;let r
-  const old={ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}
-  try{const a=await fetch('/api/dive'+(up===undefined?'':`?up=${up}&speed=${speed}`),up===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?old:await a.json();if(r.ok&&!Array.isArray(r.speed))r=old}catch{r={ok:false,error:'连不上游戏'}}
+  try{const a=await fetch('/api/dive'+(up===undefined?'':`?up=${up}&speed=${speed}`),up===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}:await a.json();if(r.ok&&!Array.isArray(r.speed))r={ok:true,speed:[r.speed],usual:[r.push===r.usual]}}catch{r={ok:false,error:'连不上游戏'}}
   diveBusy=false
   if(r.ok){dive=r;diveSay=up===undefined?'':+speed?`已生效，回到游戏里按住${SWIM[up]}键即可。`:`${SWIM[up]}已恢复原速。`}else{diveSay=r.error;if(up===undefined)dive=null}
   if(group==='dive')drawDive()
@@ -179,11 +178,10 @@ function drawDive(){
       const n=el('input',{id:'diveTo'+up,type:'number',min:1,max:DEEP,step:1,placeholder:'ku/小时'}),go=()=>askDive(up,n.value.trim()||'空')
       n.setAttribute('aria-label',t+'速度，单位 ku/小时');n.onkeydown=e=>{if(e.key==='Enter')go()}
       return[el('div',{className:'money'},el('b',{textContent:t+'速度'}),el('span',{id:'diveNow'+up}),n,el('button',{id:'diveGo'+up,className:'go',textContent:'修改',onclick:go}),el('button',{id:'diveBack'+up,textContent:'恢复原速',onclick(){askDive(up,'0')}})),
-        el('div',{className:'bar',style:'margin:8px 0 22px'},...[300,500,1000,2000,5000].map(v=>el('button',{className:'diveFast',textContent:v,onclick(){n.value=v;askDive(up,String(v))}})))]}
+        el('div',{id:'diveFast'+up,className:'bar',style:'margin:8px 0 22px'},...[300,500,1000,2000,5000].map(v=>el('button',{textContent:v,onclick(){n.value=v;askDive(up,String(v))}})))]}
     $('main').replaceChildren(el('h2',{textContent:'大鹦鹉螺升降速度'}),...SWIM.flatMap(row),el('p',{id:'diveSay',className:'empty'}));$('diveSay').setAttribute('role','status')
   }
-  SWIM.forEach((_,k)=>{$('diveNow'+k).textContent=dive?`约 ${dive.speed[k].toLocaleString('en-US')} ku/小时${dive.usual[k]?'（原速）':''}`:'';$('diveBack'+k).disabled=!dive||dive.usual[k];$('diveGo'+k).disabled=$('diveTo'+k).disabled=!dive})
-  for(const b of document.querySelectorAll('.diveFast'))b.disabled=!dive
+  SWIM.forEach((_,k)=>{const off=!dive||dive.speed[k]===undefined;$('diveNow'+k).textContent=dive&&off?'重启一次游戏后可用':dive?`约 ${dive.speed[k].toLocaleString('en-US')} ku/小时${dive.usual[k]?'（原速）':''}`:'';$('diveBack'+k).disabled=off||dive.usual[k];$('diveGo'+k).disabled=$('diveTo'+k).disabled=off;for(const b of $('diveFast'+k).children)b.disabled=off})
   $('diveSay').textContent=diveSay||(dive?'':'正在读取')
 }
 // 找热点：模块给出行星、玩家位置朝向和一定范围内的全部热点，筛选、组合和指路都在网页里算
