@@ -1,5 +1,5 @@
 """离线测试：用模拟游戏走通 启动程序 -> 模块 -> 网页接口。不接触真实游戏和真实存档。"""
-import json, math, os, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import json, math, os, shutil, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="nms-live-test-")
@@ -370,8 +370,8 @@ try:
     def build(on=None): return json.loads(http("/api/build" + ("" if on is None else f"?on={on}"), "GET" if on is None else "POST", {} if on is None else {"X-NMS-Live": "1"})[1])
     def table(): time.sleep(.1); return open(T + "/parts", "rb").read()
     def part(d, i): d = d[i * 0x2B8:][:0x2B8]; return lambda at: int.from_bytes(d[at:at + 4], "little") if at < 0x28C else d[at]
-    WALL, CUBE, BOX, DECAL, GARAGE, HULL, PORTAL = range(7); raw = table(); r = build()
-    ok("建造互通：默认全关，查看不改动", r["ok"] and r["on"] == 0 and r["total"] == 9 and len(r["parts"]) == 7 and r["loose"] == "" and table() == raw, r)
+    WALL, CUBE, BOX, DECAL, GARAGE, HULL, PORTAL, NEWP, FLAG = range(9); raw = table(); r = build()
+    ok("建造互通：默认全关，查看不改动", r["ok"] and r["on"] == 0 and r["total"] == 18 and len(r["parts"]) == 16 and r["times"] == 1 and r["menu"] == r["lost"] == "" and r["loose"] == "" and table() == raw, r)
     r = build(1); d = table(); p_ = [part(d, i) for i in range(8)]
     ok("建造互通：摆放地点放开，例外保留", r["on"] == 1 and all(p_[WALL](a) == 1 for a in (0x28C, 0x28D, 0x28F, 0x291, 0x294, 0x295, 0x297, 0x2A8, 0x2A9)) and p_[PORTAL](0x291) == part(raw, PORTAL)(0x291) and p_[GARAGE](0x28F) == 0 and p_[HULL](0x28D) == 0 and p_[HULL](0x28F) == 1 and p_[HULL](0x28E) == 1, r)
     ok("建造互通：没打开的不动", all(p_[i](a) == part(raw, i)(a) for i in range(8) for a in (0x254, 0x270, 0x278, 0x290, 0x293, 0x296, 0x298, 0x29B, 0x29C, 0x2A5, 0x2AC)))
@@ -382,13 +382,43 @@ try:
     ok("建造互通：取消上限，储物箱和舰体件保留", most(DECAL) == [0] * 5 and most(BOX)[:3] == [5] * 3 and most(HULL) == [5] * 5 and most(GARAGE) == [0, 0, 0, 0, 9], (most(DECAL), most(BOX), most(HULL), most(GARAGE)))
     build(16); d = table(); ok("建造互通：拆除时保留装饰，贴花除外", part(d, WALL)(0x2A5) == part(d, WALL)(0x2AC) == 0 and part(d, DECAL)(0x2A5) == 1)
     build(32); d = table(); ok("建造互通：空间站外部", part(d, WALL)(0x296) == 1 and part(d, PORTAL)(0x296) == 0 and part(d, WALL)(0x291) == 0)
-    build(127); used = [*range(0x58, 0x78), *range(0x118, 0x138), *range(0x254, 0x258), *range(0x25C, 0x260), *range(0x270, 0x27C), *range(0x28C, 0x2B0)]; d = table()
+    ALL = 65535; build(ALL); used = [*range(0x20, 0x24), *range(0x4C, 0x58), *range(0x58, 0x78), *range(0x118, 0x138), *range(0x1E8, 0x1F4), *range(0x24C, 0x250), *range(0x254, 0x260), *range(0x270, 0x27C), *range(0x28C, 0x2B0)]; d = table()
     ok("建造互通：只碰该碰的位置", d != raw and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in used))
-    ok("建造互通：刷新页面能读到当前开关", build()["on"] == 127)
+    ok("建造互通：刷新页面能读到当前开关", build()["on"] == ALL)
     r = build(0); ok("建造互通：关闭后逐字节还原", r["on"] == 0 and table() == raw)
-    for n in ("-1", "128", "x", ""): ok(f"建造互通：拒绝开关值 {n or '空'}", "开关不对" in build(n).get("error", "") and table() == raw)
+    for n in ("-1", "65536", "x", ""): ok(f"建造互通：拒绝开关值 {n or '空'}", "开关不对" in build(n).get("error", "") and table() == raw)
+    # 对照原模组补上的：菜单分类、特例、作物、电力、倍数、护卫舰上限
+    REFINER, CRATE, POT, PAD, CROP, BIO, EM, SILO, PARAGON = range(9, 18)
+    def menu():
+        table(); a, *b = open(T + "/menu").read().splitlines(); return [float(v) for v in a.split()], {l.split()[0]: l.split()[1:] for l in b}
+    def more(q): return json.loads(http("/api/build?" + q, "POST", {"X-NMS-Live": "1"})[1])
+    was, plain = menu(); num4 = lambda i, at: part(table(), i)(at)
+    build(1); now, g = menu()
+    ok("货船菜单：被藏起来的补上货船分类，看得见的不加", g["BUILD_REFINER2"] == ["BASE_TECH/TECHTECH", "FREIGHTER_TECH/FRE_TECH_OTHER"] and g["PLANTPOT"][1:] == ["FREIGHTER_BIO/FRE_PLANTS"] and all(g[k] == plain[k] for k in ("T_WALL", "CONTAINER0", "GARAGE_B", "BASE_FLAG", "NEW_PART", "B_COK_A")), g)
+    ok("货船菜单：分组变了就重建索引，条数对得上", now[0] == 2 + sum(map(len, g.values())) > was[0] and now[1] == was[1] + 1, (was, now))
+    build(3); ok("货船菜单：分组没变不重建", menu()[0][1] == now[1])
+    build(1 << 8); g = menu()[1]; d = table()
+    ok("上货船：储物箱和载具平台", g["CONTAINER0"][1:] == ["FREIGHT_LEGACY/FREIGHTERLEGACY"] and g["GARAGE_B"][1:] == ["FREIGHTER_TECH/FRE_TECH_OTHER"] and [part(d, i)(0x28F) for i in (CRATE, GARAGE, WALL)] == [1, 1, 0] and g["BUILD_REFINER2"] == plain["BUILD_REFINER2"], g)
+    build(8); ok("取消上限：停机坪每个基地 12 个，护卫舰不限", [num4(PAD, a) for a in (0x270, 0x254)] == [12, 0])
+    build(8 | 1 << 11); d = table(); ok("数量完全不限：储物箱、舰体件也放开", [part(d, i)(a) for i in (BOX, HULL, PAD, GARAGE) for a in (0x254, 0x25C, 0x270, 0x274, 0x278)] == [0] * 20)
+    build(1 << 7); d = part(table(), CROP); ok("作物不限生态：类型、生态、野外、连接距离", (d(0x258), d(0x24C), d(0x290), menu()[0][3]) == (0, 16, 0, 100) and part(table(), WALL)(0x24C) == 0)
+    build(1 << 9); ok("预制房间也能缩放，基地电脑除外", [num4(i, 0x29C) for i in (CUBE, BOX, FLAG, WALL)] == [1, 1, 0, 0])
+    build(1 << 13); ok("电磁发电机不挑热点", (num4(EM, 0x4C), num4(EM, 0x50)) == (0, 250))
+    r = more("times=5"); ok("产量倍数：开关不变，发电机和储罐都乘", r["on"] == 1 << 13 and r["times"] == 5 and num4(EM, 0x50) == 1250 and num4(SILO, 0x54) == 7200000 and menu()[0][4] == 250, r)
+    r = more("times=10"); ok("产量倍数：按原值算，储量封顶", num4(EM, 0x50) == 2500 and num4(SILO, 0x54) == 9999999 and menu()[0][4] == 500, r)
+    ok("产量倍数：改开关时保持", build(0)["times"] == 10 and num4(EM, 0x50) == 10 and num4(EM, 0x4C) == 1)
+    build(1 << 15); ok("连接距离加大", num4(PARAGON, 0x20) == int.from_bytes(struct.pack("<f", 100000), "little"))
+    build(ALL); more("times=1"); build(0); now, g = menu()
+    ok("全部关掉后表、分组、连接都还原", table() == raw and g == plain and now[0] == was[0] and now[3:] == was[3:], (was, now))
+    for q in ("times=0", "times=101", "times=x", "times=", "on=70000&times=2"): ok(f"产量倍数：拒绝 {q}", not more(q)["ok"] and build()["times"] == 1 and table() == raw)
+    def ship(v=None): return json.loads(http("/api/ship" + ("" if v is None else f"?limit={v}"), "GET" if v is None else "POST", {} if v is None else {"X-NMS-Live": "1"})[1])
+    ok("护卫舰上限：查看不改动", ship() == {"ok": True, "limit": 100, "usual": 100} and menu()[0][2] == 100)
+    ok("护卫舰上限：改成 5000 再改成 300", ship(5000)["limit"] == 5000 and menu()[0][2] == 5000 and ship(300)["usual"] == 100 and menu()[0][2] == 300)
+    for v in ("-1", "100001", "x", ""): ok(f"护卫舰上限：拒绝 {v or '空'}", not ship(v)["ok"] and ship()["limit"] == 300)
+    ok("护卫舰上限：没有面板标记不能改", http("/api/ship?limit=5", "POST")[0] == 403 and ship()["limit"] == 300)
+    ok("护卫舰上限：恢复原样", ship(0)["limit"] == 100 and menu()[0][2] == 100)
     # 放宽摆放判定：模拟游戏照真实的样子判定，看最后预览和放下用的结果
-    NEWP, FLAG = 7, 8
+
     def place(part, base, why, how=0, weight=0):
         if os.path.exists(T + "/placed"): os.remove(T + "/placed")
         game(("place", part, base, why, how, weight, "A"))
@@ -401,7 +431,7 @@ try:
     EVERY = range(0x1A); PLANET, STATION, SHIP = 0, 0x10, 0xC
     ok("放宽判定：没打开时原样", all(place(NEWP, PLANET, w)[0] == w for w in (0, 1, 0xB, 0x11, 0x16, 0x19)) and place(NEWP, PLANET, 0x16)[2] == 200)
     r = build(64); d = table()
-    ok("放宽判定：改表只关碰撞和玩家检查，舰体件除外", r["on"] == 64 and [part(d, i)(0x29E) for i in (WALL, HULL)] == [part(d, i)(0x29F) for i in (WALL, HULL)] == [0, 1] and r["parts"][6] == 8 and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in (0x29E, 0x29F)), r)
+    ok("放宽判定：改表只关碰撞和玩家检查，舰体件除外", r["on"] == 64 and [part(d, i)(0x29E) for i in (WALL, HULL)] == [part(d, i)(0x29F) for i in (WALL, HULL)] == [0, 1] and r["parts"][6] == 17 and all(a == b for k, (a, b) in enumerate(zip(d, raw)) if k % 0x2B8 not in (0x29E, 0x29F)), r)
     LOOSE = {1, 0xB, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x19}
     got = {w: place(NEWP, PLANET, w)[:2] for w in EVERY}
     ok("放宽判定：该放开的放开，其余保留原因", all(got[w] == ((0x1A, 0) if w in LOOSE else (w, 120)) for w in EVERY), got)

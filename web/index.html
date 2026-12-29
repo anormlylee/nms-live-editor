@@ -132,16 +132,42 @@ async function setMoney(kind,value,box){
   show(r.ok,r.ok?`${MONEY[kind]}已改为 ${r.value.toLocaleString('en-US')}`:r.error)
 }
 // 基地建造互通：每个开关对应模块里的一组规则，顺序要与 kBuildRules 的编号一致
-const BUILD=[['摆放地点互通','行星基地、货船、护卫舰舱内、空间站的部件可以混着用，水上水下、悬空都能放。驾驶舱这类舰体结构件不能当舱内装饰。'],
-  ['自由缩放和旋转','部件都能放大缩小、朝任意方向转。互相拼接的预制房间和走廊仍不能缩放。'],
+const BUILD=[['摆放地点互通','行星基地、货船、护卫舰舱内、空间站的部件可以混着用，水上水下、悬空都能放；货船的建造菜单里也会列出精炼器、花盆、传送器等原本藏起来的部件。驾驶舱这类舰体结构件不能当舱内装饰。'],
+  ['自由缩放和旋转','部件都能放大缩小、朝任意方向转。互相拼接的预制房间、走廊和采矿机仍不能缩放，要放开见下面单独的一项。'],
   ['都能换颜色和材质','原本固定颜色或材质的部件，也能用默认的几组颜色和材质。如果建造菜单里没出现选项，重新载入一次存档。'],
-  ['取消数量上限','装饰、贴花、精炼器等不再限数量。编号对应同一库存的储物箱、终端机、停机坪和舰体结构件保持原样；载具平台、信标等每个区域放宽到 9 个。整个基地的部件总数上限不变。'],
+  ['取消数量上限','装饰、贴花、精炼器等不再限数量，停机坪每个基地 12 个，载具平台、信标等每个区域 9 个。储物箱、终端机和舰体结构件保持原样，要放开见下面的“数量完全不限”。'],
   ['拆除时保留附着的装饰','拆掉墙或桌子时，附在上面的装饰不会跟着消失。贴花和海报除外。'],
   ['空间站外部也能摆','只在空间站基地有用。打开后游戏画大型基地会更吃力，平时建议关着。'],
-  ['放宽摆放判定','不再因为这些原因不让放：太靠近飞船、玩家挡着、碰到别的东西、位置不可用、必须放在地形上、必须对齐或连着已有部件、生态不对、地点无法访问、电线太长，以及超出货船基地和空间站的建造范围。仍会拦下：材料不够、数量和总量到顶、离开行星基地范围、别人的基地和定居点、采矿机没放在矿物上。护卫舰拼装不受影响。']]
+  ['放宽摆放判定','不再因为这些原因不让放：太靠近飞船、玩家挡着、碰到别的东西、位置不可用、必须放在地形上、必须对齐或连着已有部件、生态不对、地点无法访问、电线太长，以及超出货船基地和空间站的建造范围。仍会拦下：材料不够、数量和总量到顶、离开行星基地范围、别人的基地和定居点、采矿机没放在矿物上。护卫舰拼装不受影响。'],
+  ['作物不限生态','十二种作物在任何星球、货船上都能种，不挑土地；连水电的距离放宽到 100。'],
+  ['载具平台、基地储物箱、终端机上货船','货船的载具具现器也能放到行星上（只当摆设）。载具平台在货船上容易出毛病；储物箱按编号共用同一份库存，再放一个不会多出空间。'],
+  ['预制房间、走廊、采矿机也能缩放','缩放后房间的门口可能对不上，采矿机放得太大可能接不上管线。'],
+  ['金属墙、门、地板、坡道、屋顶、拱门可在基地外建','在基地外面不会自动对齐拼接。'],
+  ['数量完全不限','盖过上面“取消数量上限”里留的例外：储物箱、终端机、停机坪、载具平台、舰体结构件单种的上限都取消。同一种终端机放多个，可能影响相关任务。整个基地的部件总数上限不变。'],
+  ['氧气、大气采集器随处可放','没有大气的星球上也能放，但在那里可能采不到东西。'],
+  ['电磁发电机不挑热点','放在哪里都发电，固定 250。已经摆下的要重新载入一次存档才变。'],
+  ['放地板时不平整地形','地板、铺路和房间放下时不再削平地面，地面可能从地板里穿出来。'],
+  ['加大货船供电和连接距离','货船自带的供电加到 999,999，货船接头和中继装置的连接距离加到 100,000。']]
+// 页面上的分组；原模组默认就有的放在“常用”
+const COMMON=[0,1,2,3,4,15],EXTRA=[6,11,8,7,9,10,12,13,14,5],COMMON_ON=COMMON.reduce((a,k)=>a|1<<k,0)
+let ship=null,shipSay='',timesSay=''
 let build=null,buildSay='',buildBusy=false
+async function askNumber(url){try{const a=await fetch(url,url.includes('?')?{method:'POST',headers:{'X-NMS-Live':'1'}}:{});return a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}:await a.json()}catch{return{ok:false,error:'连不上游戏'}}}
+async function askShip(limit){
+  if(limit!==undefined&&(!/^\d+$/.test(limit)||+limit>100000)){shipSay='请输入 1 到 100,000 之间的整数';return drawBuild()}
+  const r=await askNumber('/api/ship'+(limit===undefined?'':'?limit='+limit))
+  if(r.ok){ship=r;shipSay=limit===undefined?'':+limit?'已生效，回到护卫舰拼装界面即可。':'已恢复原样。'}else{shipSay=r.error;if(limit===undefined)ship=null}
+  if(group==='build')drawBuild()
+}
+async function askTimes(n){
+  if(!/^\d+$/.test(n)||+n<1||+n>100){timesSay='请输入 1 到 100 之间的整数';return drawBuild()}
+  const r=await askNumber('/api/build?times='+n)
+  if(r.ok){build=r;timesSay=r.times>1?'已生效。':'已恢复原样。'}else timesSay=r.error
+  if(group==='build')drawBuild()
+}
 async function askBuild(on){
   if(buildBusy)return
+  if(on===undefined)askShip()
   buildBusy=true;let r
   try{const a=await fetch('/api/build'+(on===undefined?'':'?on='+on),on===undefined?{}:{method:'POST',headers:{'X-NMS-Live':'1'}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可使用。'}:await a.json()}catch{r={ok:false,error:'连不上游戏'}}
   buildBusy=false
@@ -151,13 +177,22 @@ async function askBuild(on){
 function drawBuild(){
   const m=$('main')
   if(!$('buildSay')){
-    const all=1<<5,box=(k)=>{const[t,d]=BUILD[k],i=el('input',{type:'checkbox',id:'build'+k,onchange(){askBuild(BUILD.reduce((a,_,n)=>a|($('build'+n).checked?1<<n:0),0))}})
+    const box=k=>{const[t,d]=BUILD[k],i=el('input',{type:'checkbox',id:'build'+k,onchange(){askBuild(BUILD.reduce((a,_,n)=>a|($('build'+n).checked?1<<n:0),0))}})
       return el('label',{className:'switch'},i,el('span',{},el('b',{textContent:t}),el('small',{id:'buildN'+k}),el('span',{textContent:d})))}
-    m.replaceChildren(el('h2',{textContent:'基地建造互通'}),el('div',{className:'bar'},el('button',{id:'buildAll',textContent:'打开前五项',onclick(){askBuild(all-1|(build?.on||0))}}),el('button',{id:'buildNone',textContent:'全部关闭',onclick(){askBuild(0)}})),
-      ...BUILD.map((_,k)=>box(k)),el('p',{id:'buildSay',className:'empty'}));$('buildSay').setAttribute('role','status')
+    const row=(id,t,most,hint,go,back,tip)=>{
+      const n=el('input',{id:id+'To',type:'number',min:1,max:most,step:1,placeholder:hint});n.style.width='7em';n.setAttribute('aria-label',t);n.onkeydown=e=>{if(e.key==='Enter')go(n.value.trim())}
+      return[el('div',{className:'money',style:'margin-top:14px;display:flex;flex-wrap:wrap;gap:10px'},el('b',{textContent:t}),el('span',{id:id+'Now'}),n,el('button',{id:id+'Go',className:'go',textContent:'修改',onclick(){go(n.value.trim())}}),el('button',{id:id+'Back',textContent:'恢复原样',onclick(){go(back)}})),
+        el('p',{className:'empty',style:'margin:6px 0 0',textContent:tip}),el('p',{id:id+'Say',className:'empty',role:'status',style:'margin:4px 0 0'})]}
+    m.replaceChildren(el('h2',{textContent:'基地建造互通'}),el('div',{className:'bar'},el('button',{id:'buildAll',textContent:'打开常用六项',onclick(){askBuild((COMMON_ON|build.on)&(1<<build.parts.length)-1)}}),el('button',{id:'buildNone',textContent:'全部关闭',onclick(){askBuild(0)}})),el('p',{id:'buildSay',className:'empty'}),
+      ...COMMON.map(box),el('h2',{textContent:'进一步放开（按需打开）'}),...EXTRA.map(box),el('h2',{textContent:'可调数值'}),
+      ...row('ship','单艘护卫舰部件上限',100000,'如 500',v=>askShip(v||'空'),'0','原本 100，只算舰体结构件，舱内装饰不算。部件越多越吃性能，太多时可能卡顿或崩溃，建议先存档再慢慢加。'),
+      ...row('times','产量和储量倍数',100,'1–100',askTimes,'1','太阳能板、生物和电磁发电机、采矿机、采气机的产量，以及电池、采矿机、采气机、储罐的储量。大于 1 时建的基地可能不能上传联机。'));$('buildSay').setAttribute('role','status')
   }
-  BUILD.forEach((_,k)=>{const i=$('build'+k);i.checked=!!(build&&build.on>>k&1);i.disabled=!build||k>=build.parts.length||k===6&&!!build.loose;$('buildN'+k).textContent=!build?'':k>=build.parts.length?'游戏里还是旧模块，存档后重启一次游戏即可使用':k<6?`涉及 ${build.parts[k]} 种部件`:build.loose?'与当前游戏版本不兼容，已停用':''})
-  $('buildAll').disabled=!build||(build.on&31)===31;$('buildNone').disabled=!build?.on
+  BUILD.forEach((_,k)=>{const i=$('build'+k);i.checked=!!(build&&build.on>>k&1);i.disabled=!build||k>=build.parts.length||k===6&&!!build.loose;$('buildN'+k).textContent=!build?'':k>=build.parts.length?'游戏里还是旧模块，存档后重启一次游戏即可使用':k===6?build.loose?'与当前游戏版本不兼容，已停用':'':`涉及 ${build.parts[k]} 种部件`+(k===7&&build.lost?'；'+build.lost:(k===0||k===8)&&build.menu?'；货船菜单补不了分类：'+build.menu:'')})
+  const able=build?build.parts.reduce((a,_,k)=>a|1<<k,0)&COMMON_ON:0
+  $('buildAll').disabled=!build||(build.on&able)===able;$('buildNone').disabled=!build?.on
+  $('shipNow').textContent=ship?`${ship.limit.toLocaleString('en-US')} 件${ship.limit===ship.usual?'（原样）':''}`:'';$('shipTo').disabled=$('shipGo').disabled=!ship;$('shipBack').disabled=!ship||ship.limit===ship.usual;$('shipSay').textContent=shipSay
+  const n=build?.times;$('timesNow').textContent=n?`${n} 倍${n===1?'（原样）':''}`:build?'重启一次游戏后可用':'';$('timesTo').disabled=$('timesGo').disabled=!n;$('timesBack').disabled=!n||n===1;$('timesSay').textContent=timesSay
   $('buildSay').textContent=buildSay||(build?'':'正在读取')
 }
 // 大鹦鹉螺下潜、上浮速度：0 表示还原

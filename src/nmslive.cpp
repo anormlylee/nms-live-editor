@@ -2030,11 +2030,18 @@ static const int kBuildTable = 0x60, kParts = 0x1C8, kPartSize = 0x2B8, kPartId 
 static const int kFirstFlag = 0x28C, kLastFlag = 0x2AF, kHull = 0x28E;   // 一排开关；kHull 表示护卫舰的舰体结构件
 static const int kColours = 0x1D8, kMaterials = 0x1A8, kPartColours = 0x58, kPartMaterials = 0x118;   // 默认配色组、默认材质组；部件自己的
 static const int kPlanetLimit = 0x274, kRegionLimit = 0x278;
-// keep 里是保持原样的部件：末尾带 * 表示这样开头的都算，@ 表示舰体结构件，# 后面是菜单里的小类
-struct BuildRule { int kind, at, size, value; const char *keep; };
+static const int kDecoration = 0x258, kBiome = 0x24C, kReach = 0x20, kHotspot = 0x4C, kRate = 0x50, kStore = 0x54;   // 装饰类型（0 普通）、生态（16 任意）、连接距离、依赖的热点、产量、储量
+static const int kLinks = 0x38, kLinkSize = 0x48, kLinkReach = 0x20, kLinkRate = 0x3C;   // 依赖的连接（比如作物要连水电）；每条里的距离、产量
+static const int kFar = 0x47C35000;   // 小数 100000
+// keep 里是保持原样的部件：末尾带 * 表示这样开头的都算，@ 表示舰体结构件，# 后面是菜单里的小类；写了 only 就只管这些部件
+struct BuildRule { int kind, at, size, value; const char *keep, *only = nullptr; };
 #define OUTPOST "SUMMON_GARAGE GARAGE_*"
 #define NUMBERED "S_CONTAINER* FRE_ROOM_STORE* B_WALL_CARG* NPC* FRE_ROOM_NPC* SET_LZ SET_LZ_SHIPBUIL SET_BYTEBEAT DECALPATH BUILDLANDINGPAD S_LANDINGZONE " \
                  "CREATURE_FARM CREATURE_FEED POWERLINE_HIDER EXPD_CUBE_06 BLD_MINI_BIOFRI BLD_MAPTUBE GARAGE_FLOAT TELEPORTER_F @"
+#define CROPS "RADIOPLANT TOXICPLANT SNOWPLANT SACVENOMPLANT SCORCHEDPLANT POOPPLANT GRAVPLANT CREATUREPLANT BARRENPLANT LUSHPLANT PEARLPLANT NIPPLANT"
+#define TO_SHIP "SUMMON_GARAGE GARAGE_B GARAGE_S GARAGE_M GARAGE_L GARAGE_MECH CONTAINER* NPC*"
+#define RACE "RACE_START RACE_RAMP RACE_BOOSTER"
+#define PADS "BUILDLANDINGPAD S_LANDINGZONE"
 static const BuildRule kBuildRules[] = {
     {0, 0x291, 1, 1, "TELEPORTER_F U_MINIPORTAL_CV GARAGE_FREIGHT"},                       // 行星基地
     {0, 0x28F, 1, 1, "BASE_FLAG BUILDBEACON MESSAGE " OUTPOST},                            // 货船
@@ -2043,20 +2050,48 @@ static const BuildRule kBuildRules[] = {
     {0, 0x294, 1, 1, "TELEPORTER_F"},                                                      // 空间站后区
     {0, 0x28C, 1, 1, "GARAGE_SUB"}, {0, 0x297, 1, 1, "O2_HARVESTER"},                      // 水上、水下
     {0, 0x2A8, 1, 1, "FRE_FACE_WALL FRE_FACE_DOOR_A"}, {0, 0x2A9, 1, 1, ""},               // 能放置、能悬空
+    {0, 0x28F, 1, 1, "", "GARAGE_FREIGHT"}, {0, 0x293, 1, 1, "", RACE},
+    {0, 0x290, 1, 1, "", "GAMETABLE"}, {0, 0x2AF, 1, 1, "", "GAMETABLE"}, {0, 0x29A, 1, 1, "", "HEATER"},   // 棋盘桌野外也能放、出现在菜单里；加热器能收回
+    {0, kDecoration, 4, 0, "", "FOUNDATION BUILDPAVING BUILDPAVING_BIG BUILDPAVINGTALL MESSAGE"},   // 不必放在裸露的地面上
     {1, 0x29B, 1, 1, ""},                                                                  // 自由旋转
     {1, 0x29C, 1, 1, "BASE_FLAG #ROOMSCUBE #ROOMSMAIN #ROOMSCORRIDORS #ROOMSDOORS #FRE_CORE S_CONTAINER* U_EXTRACTOR_S U_GASEXTRACTOR FOUNDATION"},   // 自由缩放
+    {1, 0x29C, 1, 1, "", "BUILDLADDER WALLFLOORLADDER FRE_ROOM_LADDER"},
     {2, 0x298, 1, 1, ""}, {2, 0x299, 1, 1, ""},                                            // 换颜色、换材质
     {3, 0x270, 4, 0, NUMBERED}, {3, 0x25C, 4, 0, NUMBERED}, {3, 0x254, 4, 0, NUMBERED},    // 每个行星基地、货船、护卫舰的上限，0 是不限
-    {3, kPlanetLimit, 4, 0, "BUILDGASHARVEST BUILDSEAHARVEST MESSAGE @"},
+    {3, 0x270, 4, 12, "", PADS}, {3, 0x25C, 4, 0, "", PADS " TELEPORTER_F"}, {3, 0x254, 4, 0, "", PADS},   // 停机坪每个行星基地 12 个
+    {3, kPlanetLimit, 4, 0, "BUILDGASHARVEST @"},
     {3, kRegionLimit, 4, 0, "BUILDHARVESTER BASECAPSULE O2_HARVESTER BUILDANTIMATTER @"},
     {4, 0x2AC, 1, 0, ""}, {4, 0x2A5, 1, 0, "#WALLDECALS #WALLPOSTERS"},                    // 拆主体时不带走附着的装饰
     {5, 0x296, 1, 1, "TELEPORTER_F"},                                                      // 空间站外面
     {6, 0x29E, 1, 0, "@"}, {6, 0x29F, 1, 0, "@"},                                          // 不查碰到别的东西、不查玩家挡着
+    {7, kDecoration, 4, 0, "", CROPS}, {7, 0x290, 1, 0, "", CROPS}, {7, kBiome, 4, 16, "", CROPS},   // 作物不挑生态，只能种在基地里
+    {8, 0x28F, 1, 1, "", TO_SHIP}, {8, 0x291, 1, 1, "", "GARAGE_FREIGHT"},                 // 载具平台、基地储物箱、终端机上货船，货船的载具具现器放行星
+    {9, 0x29C, 1, 1, "BASE_FLAG", "#ROOMSCUBE #ROOMSMAIN #ROOMSCORRIDORS #ROOMSDOORS #FRE_CORE S_CONTAINER* U_EXTRACTOR_S U_GASEXTRACTOR FOUNDATION"},
+    {10, 0x290, 1, 1, "", "M_WALL M_DOOR M_FLOOR M_RAMP M_ROOF M_ARCH"},                   // 基地外面也能建
+    {11, 0x270, 4, 0, ""}, {11, 0x25C, 4, 0, ""}, {11, 0x254, 4, 0, ""}, {11, kPlanetLimit, 4, 0, ""}, {11, kRegionLimit, 4, 0, ""},   // 排在 3 后面，盖过它的例外
+    {12, kDecoration, 4, 0, "", "O2_HARVESTER BUILDGASHARVEST"}, {12, 0x297, 1, 1, "", "O2_HARVESTER"},
+    {13, kHotspot, 4, 0, "", "U_GENERATOR_S"}, {13, kRate, 4, 250, "", "U_GENERATOR_S"},   // 不看热点，固定按 A 级左右发电
+    {14, 0x2A2, 1, 0, ""},                                                                 // 放下时不削平地形
+    {15, kRate, 4, 999999, "", "AIRLCKCONNECTOR"}, {15, kReach, 4, kFar, "", "BRIDGECONNECTOR U_PARAGON"},   // 货船供电、连接距离
 };
-static const int kBuildKinds = 7, kLoose = 6;   // kLoose：放宽摆放判定，除了改表还要改判定结果，见下一节
+// 产量、储量乘以几倍。储量在游戏里用小数记，太大时每次加的一点会被舍掉，所以封顶
+static const struct { const char *id; int at; } kTimesParts[] = {{"U_SOLAR_S", kRate}, {"U_GENERATOR_S", kRate}, {"U_BATTERY_S", kStore}, {"U_EXTRACTOR_S", kRate}, {"U_EXTRACTOR_S", kStore},
+    {"U_GASEXTRACTOR", kRate}, {"U_GASEXTRACTOR", kStore}, {"U_SILO_S", kStore}};
+static const int kTimesMost = 100, kStoreMost = 9999999;
+static const int kBuildKinds = 16, kLoose = 6;   // kLoose：放宽摆放判定，除了改表还要改判定结果，见下一节
 static std::string gBuildBackup;             // 原表
 static char *gBuildFrom;                     // 原表是从哪里抄来的
-static int gBuildOn, gBuildParts[kBuildKinds];   // 已打开的开关；每个开关会改到多少种部件
+static int gBuildOn, gBuildTimes = 1, gBuildParts[kBuildKinds];   // 已打开的开关；产量倍数；每个开关会改到多少种部件
+static struct Link { int32_t *at; int32_t was; bool crop; } gLinks[64];   // 不在表里、由表指向的那几条连接：作物的距离、生物发电机的产量
+static int gLinkCount;
+static std::string gLinkLost;
+static std::map<int, char *> gMoreGroups;      // 部件序号对应的新分组名单，换进表里用。游戏随时在读，所以一直留着
+// 货船上打开建造菜单时，下面这几大类整类不显示，部件能摆也找不到，要另给它一个货船的分类
+static const char kHidden[] = "SPACE PLANET_TECH BASE_TECH";
+static void *(*gHud)(void *) = nullptr;
+static void (*gMenuBuild)(char *) = nullptr;
+static const int kQuickMenu = 0x1542F0, kBuildMenu = 0xAF40, kMenuNodes = 0x1C40 + 0x3C;   // 界面总管里的快捷菜单、快捷菜单里的建造菜单、建造菜单里已建好的分类条数
+static std::string gMenuProblem = "还没检查";
 static bool startsWith(const std::string &s, const std::string &head) { return s.compare(0, head.size(), head) == 0; }
 static std::string shortId(const char *p) { return std::string(p, strnlen(p, 16)); }
 
@@ -2351,14 +2386,14 @@ static bool keeps(const char *list, const std::string &id, const std::string &gr
 }
 
 // 按打开的开关，从原来的一条算出应有的样子。返回哪些开关改到了它
-static int applyBuild(char *part, const char *was, int on, const std::string &groups, const char *colours, const char *materials) {
+static int applyBuild(char *part, const char *was, int on, int times, const std::string &groups, const char *colours, const char *materials) {
     std::string id = shortId(was + kPartId);
     int hit = 0;
     for (auto &r : kBuildRules) {
         int32_t v = 0, to = r.value;
         memcpy(&v, was + r.at, r.size);
-        if (!(on >> r.kind & 1) || v == to || keeps(r.keep, id, groups, was[kHull])) continue;
-        if (r.at == kRegionLimit && (startsWith(id, "GARAGE_") || id == "SUMMON_GARAGE" || id == "BUILDSIGNAL" || id == "BUILDBEACON" || id == "BUILDSAVE")) to = 9;   // 野外设施只放宽，不取消
+        if (!(on >> r.kind & 1) || v == to || keeps(r.keep, id, groups, was[kHull]) || (r.only && !keeps(r.only, id, groups, was[kHull]))) continue;
+        if (r.kind == 3 && r.at == kRegionLimit && (startsWith(id, "GARAGE_") || id == "SUMMON_GARAGE" || id == "BUILDSIGNAL" || id == "BUILDBEACON" || id == "BUILDSAVE")) to = 9;   // 野外设施只放宽，不取消
         memcpy(part + r.at, &to, r.size);
         hit |= 1 << r.kind;
         // 原本不能换色、换材质的部件没有可选的一组，像游戏开局那样补上默认的
@@ -2366,7 +2401,57 @@ static int applyBuild(char *part, const char *was, int on, const std::string &gr
         if (r.at == 0x298 && colours && !memcmp(was + kPartColours, none, 32)) memcpy(part + kPartColours, colours, 32);
         if (r.at == 0x299 && materials && !memcmp(was + kPartMaterials, none, 32)) memcpy(part + kPartMaterials, materials, 32);
     }
+    for (auto &t : kTimesParts)
+        if (times > 1 && id == t.id) {
+            int32_t v;
+            memcpy(&v, part + t.at, 4);
+            int64_t to = int64_t(v) * times;
+            v = static_cast<int32_t>(t.at == kStore ? std::max<int64_t>(v, std::min<int64_t>(to, kStoreMost)) : to);
+            memcpy(part + t.at, &v, 4);
+        }
     return hit;
+}
+
+// 能摆上货船、但货船菜单里整类被藏起来的，返回该给它加的大类和小类；空表示不用加
+struct Group { const char *top, *sub; };
+static Group moreGroup(const char *part, const char *was, int on, const std::string &groups, const std::string &tops) {
+    std::string id = shortId(was + kPartId);
+    bool extra = keeps(TO_SHIP, id, groups, false);
+    if (!(on >> (extra ? 8 : 0) & 1) || !part[0x28F] || !part[0x2AF] || was[kHull] || tops.empty()) return {};
+    for (size_t i = 0, n; i < tops.size(); i += n + 1) {
+        n = tops.find(' ', i) - i;
+        if (!keeps(kHidden, tops.substr(i, n), "", false)) return {};
+    }
+    if (startsWith(id, "CONTAINER")) return {"FREIGHT_LEGACY", "FREIGHTERLEGACY"};
+    if (startsWith(id, "PLANT")) return {"FREIGHTER_BIO", "FRE_PLANTS"};
+    return {"FREIGHTER_TECH", "FRE_TECH_OTHER"};
+}
+
+// 游戏给每个部件的每个分组记了一份索引，分组变了就让它照自己重生时的做法重建一次
+static void rebuildMenu() {
+    char *hud = static_cast<char *>(gHud(G.app)), *menu = hud ? hud + kQuickMenu + kBuildMenu : nullptr;
+    int32_t nodes = 0;
+    if (menu && peekMemory(menu + kMenuNodes, &nodes, 4) && nodes > 1 && nodes < 100000) gMenuBuild(menu);   // 还没建过的，等游戏自己建
+}
+
+static void checkMenu() {
+    auto get = [](const char *name) { return static_cast<uint32_t *>(dlsym(RTLD_DEFAULT, name)); };
+    uint32_t *hud = get("_ZN13cGcHUDManager7PrepareEv"), *quick = get("_ZN12cGcQuickMenu7PrepareEv"), *menu = get("_ZN12cGcBuildMenu7PrepareEv"), *build = get("_ZN12cGcBuildMenu19BuildBuildingGroupsEv");
+    gHud = reinterpret_cast<decltype(gHud)>(get("_ZN14cGcApplication13GetHUDManagerEv"));
+    gMenuBuild = reinterpret_cast<decltype(gMenuBuild)>(build);
+    if (!hud || !quick || !menu || !build || !gHud) { gMenuProblem = "游戏里找不到建造菜单"; return; }
+    // 总管准备快捷菜单、快捷菜单准备建造菜单时，正好把各自的位置算出来：调用前两条指令要一模一样
+    auto calls = [](uint32_t *fn, int words, uint32_t *to, uint32_t a, uint32_t b) {
+        for (int i = 2; i < words; i++)
+            if (fn[i] >> 26 == 0x25 && fn + i + (static_cast<int32_t>(fn[i] << 6) >> 6) == to) return fn[i - 2] == a && fn[i - 1] == b;
+        return false;
+    };
+    if (!getenv("NMS_LIVE_MOCK") && !(calls(hud, 0x400, quick, 0x91400000 | (kQuickMenu >> 12) << 10 | 19 << 5 | 8, 0x91000000 | (kQuickMenu & 0xFFF) << 10 | 8 << 5) &&
+        calls(quick, 0x40, menu, 0x52800000 | kBuildMenu << 5 | 8, 0x8B080260) && contains(build, 0x20, 0x52800000 | 0x1C40 << 5 | 23))) {
+        gMenuProblem = "建造菜单的位置对不上";
+        return;
+    }
+    gMenuProblem.clear();
 }
 
 // 原表里没有的问题在这里查出来，查不过就不碰它
@@ -2380,17 +2465,39 @@ static std::string backupBuild(char *parts, int n) {
         for (char c : id) good = good && c > ' ' && c < 127;
         for (int k = kFirstFlag; k <= kLastFlag; k++) good = good && static_cast<unsigned char>(p[k]) < 2;
         for (int k : {0x254, 0x25C, 0x270, kPlanetLimit, kRegionLimit}) { int32_t v; memcpy(&v, p + k, 4); good = good && v >= 0 && v < 100000; }
+        for (int k : {kDecoration, kBiome, kHotspot}) { int32_t v; memcpy(&v, p + k, 4); good = good && v >= 0 && v < 64; }
         int32_t groups; memcpy(&groups, p + kPartGroups + 8, 4);
         if (!good || groups < 0 || groups > 64) return "建造表的内容认不出来";
     }
     gBuildBackup.swap(raw);
     gBuildFrom = parts;
     gBuildOn = 0;
+    gBuildTimes = 1;
+    gMoreGroups.clear();
+    gLinkCount = 0;
+    gLinkLost.clear();
+    for (int i = 0; i < n; i++) {
+        const char *p = gBuildBackup.data() + i * kPartSize;
+        std::string id = shortId(p + kPartId);
+        bool crop = keeps(CROPS, id, "", false);
+        if (!crop && id != "U_BIOGENERATOR") continue;
+        struct { char *ptr; int32_t size; } links;
+        memcpy(&links, p + kLinks, 12);
+        for (int k = 0; k < links.size && k < 4 && gLinkCount < 64; k++) {
+            char *at = links.ptr + k * kLinkSize + (crop ? kLinkReach : kLinkRate);
+            int32_t v;
+            float f;
+            bool good = peekMemory(at, &v, 4) && writable(at);
+            memcpy(&f, &v, 4);
+            if (good && (crop ? f > 0 && f < 10000 : v > 0 && v < 100000)) gLinks[gLinkCount++] = {reinterpret_cast<int32_t *>(at), v, crop};
+            else gLinkLost = crop ? "作物的水电连接距离读不出来，没有加长" : "生物发电机的产量读不出来，没有加倍";
+        }
+    }
     return "";
 }
 
 // on 为负时只查看
-static std::string setBuild(int on) {
+static std::string setBuild(int on, int times) {
     if (!gBuildProblem.empty()) return fail("建造互通与当前游戏版本不兼容，已停用：" + gBuildProblem);
     char *table = nullptr;
     struct { char *ptr; int32_t size; } parts{}, colours{}, materials{};
@@ -2402,6 +2509,8 @@ static std::string setBuild(int on) {
         if (!bad.empty()) return fail(bad + "，没有改动任何东西");
         memset(gBuildParts, 0, sizeof gBuildParts);
     }
+    if (on < 0 && times > 0) on = gBuildOn;
+    if (times < 1) times = gBuildTimes;
     if (on >= 0) {
         bool loose = on >> kLoose & 1;
         std::string bad = !loose && !gPlace.wire && !nms_placeCall ? "" : !gLooseProblem.empty() ? "放宽摆放判定与当前游戏版本不兼容，已停用：" + gLooseProblem : setLoose(loose);
@@ -2411,38 +2520,87 @@ static std::string setBuild(int on) {
     if (on >= 0 || first) {
         char usual[2][32];
         const char *paint = colours.size > 0 && peekMemory(colours.ptr, usual[0], 32) ? usual[0] : nullptr, *stuff = materials.size > 0 && peekMemory(materials.ptr, usual[1], 32) ? usual[1] : nullptr;
+        bool moved = false;
         for (int i = 0; i < parts.size; i++) {
             const char *was = gBuildBackup.data() + i * kPartSize;
             struct { char *ptr; int32_t size; } g;
             memcpy(&g, was + kPartGroups, 12);
-            std::string groups = " ";
+            std::string groups = " ", tops;
             for (int k = 0; k < g.size; k++) {
                 char name[kPartGroupSize];
-                if (peekMemory(g.ptr + k * kPartGroupSize, name, sizeof name)) groups += shortId(name + 16) + " ";
+                if (peekMemory(g.ptr + k * kPartGroupSize, name, sizeof name)) groups += shortId(name + 16) + " ", tops += shortId(name) + " ";
             }
             char now[kPartSize];
             memcpy(now, was, sizeof now);
             if (first) {
-                int hit = applyBuild(now, was, (1 << kBuildKinds) - 1, groups, paint, stuff);
+                int hit = applyBuild(now, was, (1 << kBuildKinds) - 1, 1, groups, paint, stuff);
+                if (moreGroup(now, was, (1 << kBuildKinds) - 1, groups, tops).top) hit |= keeps(TO_SHIP, shortId(was + kPartId), groups, false) ? 1 << 8 : 1;
                 for (int k = 0; k < kBuildKinds; k++) gBuildParts[k] += hit >> k & 1;
                 memcpy(now, was, sizeof now);
             }
             if (on < 0) continue;
-            applyBuild(now, was, on, groups, paint, stuff);
+            applyBuild(now, was, on, times, groups, paint, stuff);
             char *part = parts.ptr + i * kPartSize;
             memcpy(part + kPartColours, now + kPartColours, 32);
             memcpy(part + kPartMaterials, now + kPartMaterials, 32);
             for (auto &r : kBuildRules)
                 if (memcmp(part + r.at, now + r.at, r.size)) memcpy(part + r.at, now + r.at, r.size);
+            for (auto &t : kTimesParts)
+                if (memcmp(part + t.at, now + t.at, 4)) memcpy(part + t.at, now + t.at, 4);
+            // 表里标着这份名单不归游戏释放时才换；退回时先减条数再换回指针
+            Group more = gMenuProblem.empty() && was[kPartGroups + 12] == 1 ? moreGroup(now, was, on, groups, tops) : Group{};
+            char *&own = gMoreGroups[i];
+            if (more.top && !own) {
+                own = static_cast<char *>(calloc(g.size + 1, kPartGroupSize));
+                if (!own || !peekMemory(g.ptr, own, g.size * kPartGroupSize)) return fail("建造表的分组读不出来");
+                strncpy(own + g.size * kPartGroupSize, more.top, 16);
+                strncpy(own + g.size * kPartGroupSize + 16, more.sub, 16);
+            }
+            char *list = more.top ? own : g.ptr;
+            int32_t size = g.size + (more.top ? 1 : 0);
+            if (memcmp(part + kPartGroups, &list, 8)) {
+                if (!more.top) memcpy(part + kPartGroups + 8, &size, 4);
+                memcpy(part + kPartGroups, &list, 8);
+                memcpy(part + kPartGroups + 8, &size, 4);
+                moved = true;
+            }
         }
         if (on >= 0) {
-            if (on != gBuildOn) say("建造互通：开关 %d", on);
+            for (int k = 0; k < gLinkCount; k++) *gLinks[k].at = !gLinks[k].crop ? gLinks[k].was * times : on >> 7 & 1 ? 0x42C80000 : gLinks[k].was;   // 0x42C80000 是小数 100
+            if (moved) rebuildMenu();
+            if (on != gBuildOn || times != gBuildTimes) say("建造互通：开关 %d，产量 %d 倍", on, times);
             gBuildOn = on;
+            gBuildTimes = times;
         }
     }
     std::string out = "{\"ok\":true,\"on\":" + std::to_string(gBuildOn) + ",\"total\":" + std::to_string(parts.size) + ",\"parts\":[";
     for (int k = 0; k < kBuildKinds; k++) out += (k ? "," : "") + std::to_string(gBuildParts[k]);
-    return out + "],\"loose\":" + quote(gLooseProblem) + "}";
+    return out + "],\"times\":" + std::to_string(gBuildTimes) + ",\"loose\":" + quote(gLooseProblem) + ",\"menu\":" + quote(gMenuProblem) + ",\"lost\":" + quote(gLinkLost) + "}";
+}
+
+// ---- 单艘护卫舰的部件上限
+// 拼装界面每帧现读全局参数里的这个数，数量到了就不让完成。改它立刻生效，不影响已经摆好的
+static int32_t *gShipLimit, gShipUsual;
+static std::string gShipProblem = "还没检查";
+static const int kShipLimit = 0x468, kShipMost = 100000;
+
+static void checkShip() {
+    auto *all = static_cast<char *>(dlsym(RTLD_DEFAULT, "gGcBuildableShipGlobals"));
+    void *read = dlsym(RTLD_DEFAULT, "_ZNK12cGcBuildMenu26GetCorvetteComplexityLimitEv");
+    if (!all || !read) { gShipProblem = "找不到护卫舰的部件上限"; return; }
+    auto *at = reinterpret_cast<int32_t *>(all + kShipLimit);
+    if (!getenv("NMS_LIVE_MOCK") && !contains(read, 4, 0xB9400000 | kShipLimit / 4 << 10 | 8 << 5)) { gShipProblem = "护卫舰部件上限的位置对不上"; return; }
+    if (reinterpret_cast<int (*)(void *)>(read)(nullptr) != *at || *at < 1 || *at > kShipMost || !writable(at)) { gShipProblem = "护卫舰的部件上限读出来不对"; return; }   // 这个函数只读全局参数，不用菜单
+    gShipLimit = at;
+    gShipProblem.clear();
+}
+
+// limit 为 0 还原，小于 0 只查看
+static std::string setShip(int limit) {
+    if (!gShipProblem.empty()) return fail("护卫舰部件上限与当前游戏版本不兼容，已停用：" + gShipProblem);
+    if (!gShipUsual) gShipUsual = *gShipLimit;   // 游戏载入参数比模块晚，所以第一次用到时才记原值
+    if (limit >= 0) *gShipLimit = limit ? limit : gShipUsual, say("单艘护卫舰部件上限：%d", *gShipLimit);
+    return "{\"ok\":true,\"limit\":" + std::to_string(*gShipLimit) + ",\"usual\":" + std::to_string(gShipUsual) + "}";
 }
 
 // ---------------------------------------------------------------- 本机网页服务
@@ -2537,19 +2695,25 @@ static void handle(int fd) {
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build", dive = path == "/api/dive";
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive";
     int on = -1;
-    if (!(method == "GET" && (state || fit || rolls || hot || seek || build || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || build || ship || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
-    if (build && method == "POST" && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
+    int times = -1, limit = -1;
+    if (build && method == "POST") {
+        bool has = args.count("on"), more = args.count("times");
+        if ((has || !more) && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
+        if (more && (!num(args, "times", times) || times < 1 || times > kTimesMost)) return reply(fd, 200, json, fail("倍数要在 1 到 100 之间"));
+    }
+    if (ship && method == "POST" && (!num(args, "limit", limit) || limit < 0 || limit > kShipMost)) return reply(fd, 200, json, fail("上限要在 1 到 100,000 之间"));
     int speed = -1, up = 0;
     if (dive && method == "POST" && (!num(args, "up", up) || up < 0 || up > 1)) return reply(fd, 200, json, fail("要说明改下潜还是上浮"));
     if (dive && method == "POST" && (!num(args, "speed", speed) || speed < 0 || speed > kDiveMost)) return reply(fd, 200, json, fail("速度只能是 0 到 " + std::to_string(kDiveMost)));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     reply(fd, 200, json, out);
 }
 
@@ -2598,6 +2762,10 @@ static void onFrame() {
         if (!gSeekProblem.empty()) say("找行星停用：%s", gSeekProblem.c_str());
         checkBuild();
         if (!gBuildProblem.empty()) say("建造互通停用：%s", gBuildProblem.c_str());
+        checkMenu();
+        if (!gMenuProblem.empty()) say("货船菜单补分类停用：%s", gMenuProblem.c_str());
+        checkShip();
+        if (!gShipProblem.empty()) say("护卫舰部件上限停用：%s", gShipProblem.c_str());
         checkLoose();
         if (gBuildProblem.empty() && !gLooseProblem.empty()) say("放宽摆放判定停用：%s", gLooseProblem.c_str());
         checkDive();

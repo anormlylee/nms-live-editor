@@ -156,7 +156,7 @@ struct __attribute__((visibility("default"))) cGcApplicationSimulationState { vi
 struct __attribute__((visibility("default"))) cGcApplicationGameModeSelectorState { virtual void a(); }; void cGcApplicationGameModeSelectorState::a() {}
 struct cGcApplicationLocalLoadState { virtual void a(); }; void cGcApplicationLocalLoadState::a() {}
 static cGcApplicationSimulationState playState; static cGcApplicationGameModeSelectorState menuState; static cGcApplicationLocalLoadState loadState;
-struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); X char *GetInputManager(); X struct cGcCameraManager *GetCameraManager(); };
+struct cGcApplication { char pad[0x10]; void *state; char pad2[0x20]; void *data; X bool IsSimulationShuttingDown() const; X cGcSimulation *GetSimulation(); X cGcGameState *GetGameState(); X cGcRealityManager *GetRealityManager(); X char *GetInputManager(); X struct cGcCameraManager *GetCameraManager(); X struct cGcHUDManager *GetHUDManager(); };
 bool cGcApplication::IsSimulationShuttingDown() const { return false; }
 cGcGameState *cGcApplication::GetGameState() { return reinterpret_cast<cGcGameState *>(gs); }
 cGcSimulation *cGcApplication::GetSimulation() { return reinterpret_cast<cGcSimulation *>(sim); }
@@ -387,16 +387,23 @@ bool cGcBaseBuildingManager::CheckPlacementAllowed(cGcBaseBuildingPlayerPlacemen
 void cGcBaseBuildingManager::DeleteBaseBuildingObject(cGcBaseBuildingObject *, TkStd::TkVectorExtention<sDeletedBaseObject, TkStd::DefaultConfig<-1>, TkStd::tk_vector<sDeletedBaseObject, -1, TkStd::null_stack_buffer>> &) { data[0]++; }
 void cGcBaseBuildingPlayerPlacement::UpdateLoadPlaceholder() {} void BaseObjectLimits::UpdateLimits(const cGcBaseBuildingEntry *, const cTkBigPos &, BaseIndex) {}
 static const struct { const char *id, *group, *sub; bool hull; } kMadeParts[] = {{"T_WALL", "BASIC", "WALLS", 0}, {"CUBEROOM", "ROOMS", "ROOMSCUBE", 0}, {"S_CONTAINER1", "FREIGHT_LEGACY", "FREIGHTERLEGACY", 0},
-    {"DECAL_1", "WALL_ART", "WALLDECALS", 0}, {"GARAGE_B", "PLANET_TECH", "PLANETEXOCRAFT", 0}, {"B_COK_A", "BIGGS_CORE", "BIGGS_COCKPIT", 1}, {"TELEPORTER_F", "BASE_TECH", "TECHTEMINALS", 0}, {"NEW_PART", "", "", 0}, {"BASE_FLAG", "BASIC", "OTHER", 0}};
+    {"DECAL_1", "WALL_ART", "WALLDECALS", 0}, {"GARAGE_B", "PLANET_TECH", "PLANETEXOCRAFT", 0}, {"B_COK_A", "BIGGS_CORE", "BIGGS_COCKPIT", 1}, {"TELEPORTER_F", "BASE_TECH", "TECHTEMINALS", 0}, {"NEW_PART", "", "", 0}, {"BASE_FLAG", "BASIC", "OTHER", 0},
+    {"BUILD_REFINER2", "BASE_TECH", "TECHTECH", 0}, {"CONTAINER0", "BASE_TECH", "TECHSTORAGE", 0}, {"PLANTPOT", "BASE_TECH", "TECHFARMING", 0}, {"BUILDLANDINGPAD", "BASE_TECH", "TECHTECH", 0},
+    {"RADIOPLANT", "FURNITURE", "FARM", 0}, {"U_BIOGENERATOR", "POWER", "POWERSUB", 0}, {"U_GENERATOR_S", "POWER", "POWERSUB", 0}, {"U_SILO_S", "POWER", "POWERINDUSTRY", 0}, {"U_PARAGON", "PLANET_TECH", "PLANETPORTABLE", 0}};
 static const int kMade = sizeof kMadeParts / sizeof *kMadeParts;
-static char gMade[kMade][0x2B8];
+static char gMade[kMade][0x2B8], gWired[2][0x48];   // 作物、生物发电机依赖的连接
 static void buildTable() {
     static char table[0x200], groups[kMade][0x28], colours[0x20] = "COLOUR_DEFAULT", stuff[0x20] = "MATERIAL_DEFAULT";
     for (int i = 0; i < kMade; i++) {
         auto &k = kMadeParts[i]; char *p = gMade[i]; auto set = [&](int at, int v) { memcpy(p + at, &v, 4); };
         for (int o = 0; o < 0x208; o++) p[o] = char(o * 7 + i);
         strncpy(p + 0x208, k.id, 16); strncpy(groups[i], k.group, 16); strncpy(groups[i] + 0x10, k.sub, 16);
-        char *g = groups[i]; memcpy(p + 0x1E8, &g, 8); set(0x1F0, k.sub[0] ? 1 : 0);
+        char *g = groups[i]; memcpy(p + 0x1E8, &g, 8); set(0x1F0, k.sub[0] ? 1 : 0); set(0x1F4, int(0xAAAAAA01));
+        for (int at : {0x24C, 0x258, 0x4C, 0x40}) set(at, 0);
+        if (i == 13 || i == 14) { char *w = gWired[i - 13]; float far = 5; int rate = 50; memcpy(w + 0x20, &far, 4); memcpy(w + 0x3C, &rate, 4); memcpy(p + 0x38, &w, 8); set(0x40, 1); }
+        if (i == 13) { set(0x258, 5); set(0x24C, 3); p[0x290] = 1; }
+        if (i == 15) { set(0x4C, 1); set(0x50, 1); }
+        if (i == 16) set(0x54, 1440000);
         memset(p + 0x58, 0, 0x20); memset(p + 0x118, 0, 0x20); if (i == 1) strcpy(p + 0x58, "OWN_COLOUR");
         for (int at : {0x254, 0x25C, 0x270, 0x274, 0x278}) set(at, i ? 5 : 0);
         p[0x28E] = k.hull; p[0x291] = i % 2; p[0x2AC] = 1; p[0x2A5] = 1; p[0x2AF] = 1; p[0x29E] = p[0x29F] = 1; if (i == 7) p[0x2AF] = getenv("MOCK_ODD_PART") ? 9 : 1;
@@ -404,6 +411,31 @@ static void buildTable() {
     auto list = [&](int at, void *p, int n) { memcpy(table + at, &p, 8); memcpy(table + at + 8, &n, 4); };
     list(0x1C8, gMade, kMade); list(0x1D8, colours, 1); list(0x1A8, stuff, 1);
     char *t = table; memcpy(cGcBaseBuildingManager::mBaseBuildingManager.data + 0x60, &t, 8);
+}
+// 建造菜单：每个部件的每个分组有一份索引，游戏重建时照表里的名单重数
+static char gHudData[0x1542F0 + 0xAF40 + 0x2000]; static int gRebuilt;
+struct cGcQuickMenu { X void Prepare(); }; struct cGcBuildMenu { X void Prepare(); X void BuildBuildingGroups(); X int GetCorvetteComplexityLimit() const; };
+struct cGcHUDManager { X void Prepare(); };
+extern "C" __attribute__((visibility("default"), used)) char gGcBuildableShipGlobals[0x800] = {};
+__attribute__((constructor)) static void shipMost() { *reinterpret_cast<int *>(gGcBuildableShipGlobals + 0x468) = 100; }
+int cGcBuildMenu::GetCorvetteComplexityLimit() const { return *reinterpret_cast<int *>(gGcBuildableShipGlobals + 0x468); }
+void cGcBuildMenu::BuildBuildingGroups() {
+    int n = 2; for (auto &p : gMade) n += *reinterpret_cast<int *>(p + 0x1F0);
+    *reinterpret_cast<int *>(reinterpret_cast<char *>(this) + 0x1C40 + 0x3C) = n; gRebuilt++;
+}
+void cGcBuildMenu::Prepare() { BuildBuildingGroups(); }
+void cGcQuickMenu::Prepare() { reinterpret_cast<cGcBuildMenu *>(reinterpret_cast<char *>(this) + 0xAF40)->Prepare(); }
+void cGcHUDManager::Prepare() { reinterpret_cast<cGcQuickMenu *>(reinterpret_cast<char *>(this) + 0x1542F0)->Prepare(); }
+cGcHUDManager *cGcApplication::GetHUDManager() { return reinterpret_cast<cGcHUDManager *>(gHudData); }
+static void dumpMenu(const std::string &to) {   // 第一行：索引条数、重建次数、护卫舰上限、作物连接距离、生物发电机产量；之后每行一个部件和它的分组
+    FILE *f = fopen((to + "~").c_str(), "w"); if (!f) return;
+    fprintf(f, "%d %d %d %g %d\n", *reinterpret_cast<int *>(gHudData + 0x1542F0 + 0xAF40 + 0x1C7C), gRebuilt, *reinterpret_cast<int *>(gGcBuildableShipGlobals + 0x468), double(*reinterpret_cast<float *>(gWired[0] + 0x20)), *reinterpret_cast<int *>(gWired[1] + 0x3C));
+    for (auto &p : gMade) {
+        char *g; memcpy(&g, p + 0x1E8, 8); fprintf(f, "%.16s", p + 0x208);
+        for (int i = 0; i < *reinterpret_cast<int *>(p + 0x1F0); i++) fprintf(f, " %.16s/%.16s", g + i * 0x28, g + i * 0x28 + 16);
+        fputc('\n', f);
+    }
+    fclose(f); rename((to + "~").c_str(), to.c_str());
 }
 // 摆放判定：开头照真实游戏那样先查栈再干活。why 是判定出的原因；返回预览看到的结果，并检查保存的寄存器没被弄乱
 __attribute__((visibility("default"), used)) char gGcBuildingGlobals[0x1000];
@@ -466,8 +498,8 @@ static void tryPlace(int part, int type, int why, int how, int weight, const cha
     if (f) { fprintf(f, "%s %d %d %g %d %g %d", id, *reinterpret_cast<int *>(d + 0x368), d[0x36C], double(*reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40)), gProbes.exchange(0) > 0, after, gUpset.exchange(0)); fclose(f); rename((to + "~").c_str(), to.c_str()); }
 }
 static void showParts() {
-    static char seen[sizeof gMade]; if (!memcmp(seen, gMade, sizeof seen)) return; memcpy(seen, gMade, sizeof seen);
-    std::string to = std::string(getenv("HOME") ?: ".") + "/parts"; FILE *f = fopen((to + "~").c_str(), "wb"); if (f) { fwrite(gMade, 1, sizeof gMade, f); fclose(f); rename((to + "~").c_str(), to.c_str()); }
+    static char seen[sizeof gMade]; static int most; int now = cGcBuildMenu().GetCorvetteComplexityLimit(); if (most == now && !memcmp(seen, gMade, sizeof seen)) return; most = now; memcpy(seen, gMade, sizeof seen);
+    std::string to = std::string(getenv("HOME") ?: ".") + "/parts"; dumpMenu(std::string(getenv("HOME") ?: ".") + "/menu"); FILE *f = fopen((to + "~").c_str(), "wb"); if (f) { fwrite(gMade, 1, sizeof gMade, f); fclose(f); rename((to + "~").c_str(), to.c_str()); }
 }
 int main(int argc, char **argv) {
     for (int i = 0; i < argc; i++) printf("参数[%d]=%s\n", i, argv[i]);
@@ -476,7 +508,7 @@ int main(int argc, char **argv) {
     gApplication.data = gs; gApplication.state = &playState;
     static char curves[0xD200]; memcpy(curves + 0xD174, "\0\1\1\1\2\2\2", 7); *reinterpret_cast<char **>(gs) = curves;
     *reinterpret_cast<void **>(sim + 0x25F770) = sim;
-    solar(); buildTable(); *reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40) = 200;
+    solar(); buildTable(); reinterpret_cast<cGcHUDManager *>(gHudData)->Prepare(); *reinterpret_cast<float *>(gGcBuildingGlobals + 0xB40) = 200;
     auto init = [](cGcInventoryStore &s) { s.w = 10; s.h = 3; s.cap = 24; s.grade = 2; s.items = {256, 0, calloc(256, 48)}; for (int y = 0; y < 3; y++) s.bits[y] = y < 2 ? 0x3FF : 0xF; strcpy(s.rest, "BLD_STORAGE_NAME"); };
     for (auto &r : S) for (auto &s : r) init(s);
     for (auto &s : T) init(s);

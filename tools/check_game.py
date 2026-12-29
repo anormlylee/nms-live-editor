@@ -3,7 +3,7 @@ import array, bisect, os, re, subprocess, sys, tempfile
 
 APP = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/Contents/MacOS/No Man's Sky")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|gGcBuildingGlobals|gGcVehicleGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
+names = set(re.findall(r'"(_Z\w+|gApplication|gGcPlayerGlobals|gGcBuildingGlobals|gGcVehicleGlobals|gGcBuildableShipGlobals|kpacStatsTypeNameList)"', open(ROOT + "/src/nmslive.cpp", encoding="utf-8").read()))
 text = {n for n in names if "FrontendTextInput" in n or "SteamUtilsv" in n}   # 中文输入用的，对不上只停用这一项
 chat = {n for n in names if "InputManager" in n or "TextChatInput" in n}         # 聊天框中文输入用的，对不上只停用聊天框
 hot = {n for n in names if re.search("RegionHotspots|CameraManager|UpdateMineralViewUI|SunRotationAxis|cGcSolarSystem5GetUA", n)}   # 找热点用的，对不上只停用这一项
@@ -12,7 +12,9 @@ seek = {n for n in names if re.search("13ClassifyVoxel|18ClassifyStarSystem|13cG
 build = {n for n in names if re.search("cGcBaseBuilding|16BaseObjectLimits", n)}   # 基地建造互通用的，对不上只停用这一项
 loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|BuildingManager10GetProduct|15GetNumBuildable|14IsCraftingFree|gGcBuildingGlobals", n)}   # 放宽摆放判定用的，对不上只停用这一个开关
 dive = {n for n in names if re.search("cGcVehicleComponent(23UpdateUnderwaterControl|13UpdateControl|E12GetComponent|E16GetNumComponents)|gGcVehicleGlobals", n)}   # 潜艇升降速度用的，对不上只停用这一项
-build -= loose; names -= text | chat | hot | far | seek | build | loose | dive
+menu = {n for n in names if re.search("cGcBuildMenu(7Prepare|19BuildBuildingGroups)|cGcQuickMenu|cGcHUDManager|13GetHUDManager", n)}   # 货船菜单补分类用的，对不上只停用这一项
+ship = {n for n in names if re.search("GetCorvetteComplexityLimit|gGcBuildableShipGlobals", n)}   # 护卫舰部件上限用的，对不上只停用这一项
+build -= loose; names -= text | chat | hot | far | seek | build | loose | dive | menu | ship
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -21,7 +23,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot | far | seek | build | loose | dive: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | text | chat | hot | far | seek | build | loose | dive | menu | ship: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -87,6 +89,18 @@ with tempfile.TemporaryDirectory() as t:
             binds = subprocess.run(["dyld_info", "-fixups", thin], capture_output=True, text=True).stdout
             base = int(re.search(r"segname __TEXT\n\s+vmaddr (0x[0-9a-f]+)", subprocess.run(["otool", "-l", thin], capture_output=True, text=True).stdout)[1], 16)
             if not any(re.search(rf"0x0*{a:X}\s+bind\s+\S*/___chkstk_darwin", binds) for a in (slot, slot + base)): plost += ["导入表里的栈检查"]
+    # 货船菜单补分类：两处调用前算位置的指令要一模一样，重建函数里分类索引的位置
+    mlost = sorted(menu - sym.keys())
+    if not mlost:
+        f = open(thin, "rb"); full = lambda part: sym[next(k for k in menu if part in k)]
+        for n, size, to, a, b in (("cGcHUDManager7Prepare", 0x1000, "cGcQuickMenu7Prepare", 0x91455268, 0x910BC100), ("cGcQuickMenu7Prepare", 0x100, "cGcBuildMenu7Prepare", 0x5295E808, 0x8B080260)):
+            at = full(n); f.seek(at); w = array.array("I", f.read(size)); hit = [i for i in range(2, len(w)) if w[i] >> 26 == 0x25 and at + 4 * i + ((w[i] & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4 == full(to)]
+            if not hit or (w[hit[0] - 2], w[hit[0] - 1]) != (a, b): mlost.append(f"{n} 的调用")
+        f.seek(full("19BuildBuildingGroups")); mlost += [] if 0x52838817 in array.array("I", f.read(0x80)) else ["分类索引"]; f.close()
+    # 护卫舰部件上限：在全局参数的 0x468
+    wlost = sorted(ship - sym.keys())
+    if not wlost:
+        f = open(thin, "rb"); f.seek(sym[next(n for n in ship if "Limit" in n)]); wlost += [] if 0xB9446900 in array.array("I", f.read(16)) else ["上限的位置"]; f.close()
     # 潜艇升降速度：下潜、上浮推力在载具全局参数的 0xE0C、0xE18，参数表在组件的 0x40，最高速度在表的 0x388、水下推力在 0x390，升降输入在组件的 0x168C
     dlost = sorted(dive - sym.keys())
     if not dlost:
@@ -162,5 +176,7 @@ print("按符文查星球：" + ("兼容" if not hlost and not flost else "不�
 print("找行星：" + ("兼容" if not hlost and not flost and not slost else "不兼容，会自动停用这一项：" + "、".join(slost or ["按符文查星球那一项不兼容"])))
 print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自动停用这一项：" + "、".join(blost)))
 print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
+print("货船菜单补分类：" + ("兼容" if not mlost else "不兼容，会自动停用这一项：" + "、".join(mlost)))
+print("护卫舰部件上限：" + ("兼容" if not wlost else "不兼容，会自动停用这一项：" + "、".join(wlost)))
 print("潜艇升降速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
 sys.exit(not good)
