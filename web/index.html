@@ -591,7 +591,7 @@ const shows=([,,,need])=>!need||!hunt.wing?.length||hunt.wing.includes(need)
 function sift(){
   const rows=LOOK.filter(row=>shows(row)&&row[2].some(o=>hunt[row[0]]?.includes(o[0]))),looks=rows.map(([key,,opts,,every])=>({every:!!every,opts:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?{has:o[1]}:{none:opts.flatMap(v=>v[1])})}))
   // 每一类要求各写一条，一艘都不符合时，后台逐对检查是哪两类互相矛盾
-  const each=[...hunt.hue.length?[{name:'主色'+hunt.hue.join('或'),hue:hunt.hue}]:[],...rows.map(([key,label,opts],i)=>({name:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?o[0]:label+'：'+o[0]).join('或'),looks:[looks[i]]})),...partAsks(partTree||[])]
+  const each=[...hunt.hue.length?[{name:'主色'+hunt.hue.join('或'),hue:hunt.hue}]:[],...rows.map((r,i)=>[...r.slice(0,3),i]).filter(([key,,opts])=>!opts.some(o=>hunt[key].includes(o[0])&&o[1].some(id=>hunt.parts.includes(id)))).map(([key,label,opts,i])=>({name:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?o[0]:label+'：'+o[0]).join('或'),looks:[looks[i]]})),...partAsks(partTree||[])]
   wreckTurn++;wrecks=[];wreckMatched=0;wreckSifting=wreckSeen>0;wreckOdds=null
   wreckRunner().postMessage({turn:wreckTurn,rule:{star:hunt.star,hue:hunt.hue,parts:hunt.parts,looks},each});askShips()
 }
@@ -601,7 +601,7 @@ function partAsks(groups,above=''){
     const on=g.filter(o=>hunt.parts.includes(o.id)||pickedIn(o)),many=g.length>1;if(!on.length)return[]
     const title=many?above+(PART[g[0].id]?.[0]||'零件')+'：':''
     if(on.length>1)return[{name:title+on.map(o=>partName(g,o)).join('或'),parts:hunt.parts.filter(id=>on.some(o=>partsIn(o).includes(id)))}]
-    const kids=partAsks(on[0].kids,many?above+partName(g,on[0])+' › ':above);return kids.length?kids:[{name:title+partName(g,on[0]),parts:[on[0].id]}]})
+    const kids=partAsks(on[0].kids,many?above+partName(g,on[0])+' › ':above);return kids.length&&!hunt.parts.includes(on[0].id)?kids:[{name:title+partName(g,on[0]),parts:[on[0].id]},...kids]})
 }
 const wreckWant=()=>wreckGoal||Infinity,listed=()=>wrecks.slice(0,Math.min(wreckWant(),wreckPage))   // 只列要的艘数，多出来的留给“再找”；一次先画三百艘，往下翻再接着画
 const askShips=()=>wreckRunner().postMessage({want:Math.min(wreckWant(),Math.max(1000,wreckPage))})
@@ -681,8 +681,8 @@ async function shoot(){
 document.addEventListener('visibilitychange',()=>shoot())
 function picture(b){const png=shots.get(b.ship.seed),box=b.firstChild;if(png)box.replaceChildren(el('img',{src:png,alt:''}));else box.textContent=!models?'看不到样子':png===null?'画不出来':'正在画'}
 function lookChips(row){
-  const[key,label,opts]=row
-  return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...opts.map(([t,parts])=>{
+  const[key,label,opts,,every]=row
+  return el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{},el('b',{textContent:label}),every?'　选几个就要有几个':'　选多个时，有一个就算'),...opts.map(([t,parts])=>{
     const img=models&&parts.length?partPicture(t+key,parts,key==='lamp'):null
     const b=el('button',{className:'pic',onclick(){const now=hunt[key]||[];hunt[key]=now.includes(t)?now.filter(v=>v!==t):[...now,t];b.setAttribute('aria-pressed',hunt[key].includes(t));saveHunt();if(key==='wing')$('main').shown='';sifted()}},...img?[img]:[],t)
     b.setAttribute('aria-pressed',!!hunt[key]?.includes(t));return b}))
@@ -699,6 +699,7 @@ function markParts(){
   for(const b of $('main').querySelectorAll('button.piece')){const on=hunt.parts.includes(b.piece.id),half=!on&&pickedIn(b.piece);b.setAttribute('aria-pressed',on?'true':half?'mixed':'false')}
   if($('treeTab'))$('treeTab').textContent=treeTitle()
 }
+const about=n=>n<1e4?Math.round(n).toLocaleString('en-US')+' ':n<1e8?`${+(n/1e4).toPrecision(2)} 万`:'1 亿以上'
 const treeTitle=()=>`部件树（全部 ${choices({kids:partTree})} 项${hunt.parts.length?`，已选 ${hunt.parts.length}`:''}）`
 function foldAll(yes){for(const b of $('main').querySelectorAll('button.fold'))b.fold(yes)}
 function partRows(groups,above=''){
@@ -728,11 +729,11 @@ function partPicture(key,names,front){
 }
 // 选了哪些样子，点一下去掉；再按随便抽的一万艘估算有多少见
 function showChosen(){
-  const box=$('wreckOdds'),again=()=>{saveHunt();$('main').shown='';sifted()},list=[...hunt.hue.map(h=>['主色'+h,()=>{hunt.hue=hunt.hue.filter(v=>v!==h)}]),...LOOK.filter(shows).flatMap(([k,label,opts])=>opts.filter(o=>hunt[k]?.includes(o[0])).map(o=>[o[1].length?o[0]:label+'：'+o[0],()=>{hunt[k]=hunt[k].filter(v=>v!==o[0])}]))]
-  ;(function walk(groups,above){for(const g of groups)for(const o of g){const many=g.length>1,name=many?partName(g,o):'';if(many&&hunt.parts.includes(o.id))list.push([above+(PART[g[0].id]?.[0]||'零件')+'：'+name,()=>{hunt.parts=hunt.parts.filter(id=>id!==o.id)}]);walk(o.kids,many?above+name+' › ':above)}})(partTree||[],'')
+  const box=$('wreckOdds'),again=()=>{saveHunt();$('main').shown='';sifted()},twin=o=>o[1].some(id=>hunt.parts.includes(id)),list=[...hunt.hue.map(h=>['主色'+h,()=>{hunt.hue=hunt.hue.filter(v=>v!==h)}]),...LOOK.filter(shows).flatMap(([k,label,opts])=>opts.filter(o=>hunt[k]?.includes(o[0])&&!twin(o)).map(o=>[o[1].length?o[0]:label+'：'+o[0],()=>{hunt[k]=hunt[k].filter(v=>v!==o[0])}]))]
+  ;(function walk(groups,above){for(const g of groups)for(const o of g){const many=g.length>1,name=many?partName(g,o):'';if(many&&hunt.parts.includes(o.id))list.push([above+(PART[g[0].id]?.[0]||'零件')+'：'+name,()=>{hunt.parts=hunt.parts.filter(id=>id!==o.id);for(const[k,,opts]of LOOK)if(hunt[k])hunt[k]=hunt[k].filter(t=>!opts.some(v=>v[0]===t&&v[1].includes(o.id)))}]);walk(o.kids,many?above+name+' › ':above)}})(partTree||[],'')
   if(!list.length)return box.replaceChildren()
-  const n=wreckOdds?.odds,say=n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:'随便抽了一万艘，没有一艘符合。没发现哪两项互相矛盾，多半是极少见，可以去掉一两个最细的条件。'
-  box.replaceChildren(el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，点一下去掉'}),...list.map(([t,off])=>el('button',{textContent:t+' ×',onclick(){off();again()}}))),el('p',{className:n===0?'warn':'empty',textContent:say}))
+  const n=wreckOdds?.odds,say=n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:`没有互相矛盾的，只是凑在一起极少见：估计大约每 ${about(wreckOdds.guess)}艘里才有一艘。最挑的是${wreckOdds.hard.map(([t,x])=>`“${t}”（去掉它会容易约 ${x} 倍）`).join('、')}。`
+  box.replaceChildren(el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，要同时满足（同一行里选的除外），点一下去掉'}),...list.map(([t,off])=>el('button',{textContent:t+' ×',onclick(){off();again()}}))),el('p',{className:n===0?'warn':'empty',textContent:say}))
 }
 function sifted(){if(wreck)wreck.full=false;wreckPage=300;sift();if($('wreckOdds'))showChosen();drawWreck();drawShip()}
 function drawWreck(){
@@ -746,7 +747,7 @@ function drawWreck(){
       el('p',{className:'empty',textContent:'找坠毁在星球上、可以修好开走的哨兵飞船。同一个星系里坠毁的拦截机都长一个样，所以一个星系只列一艘。'}),
       el('section',{className:'ask'},pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck).concat(galaxyPick(hunt,()=>{wreckSay='';saveHunt();drawWreck()})):[]),
       el('section',{className:'ask'},flat('star','恒星颜色，不选就是全都找',ROW.star.o.map(([v,t,c])=>[v[0],t,c]))),
-      ...models?[el('section',{className:'ask'},el('h3',{textContent:'样子'}),flat('hue','主色',HUES.map(([t,c])=>[t,t,c])),el('div',{className:'pick2',role:'group',ariaLabel:'怎么选样子'},...[[false,'常用样子'],[true,treeTitle()]].map(([v,t])=>{const b=el('button',{id:v?'treeTab':'',textContent:t,onclick(){hunt.deep=v;saveHunt();m.shown='';drawWreck()}});b.setAttribute('aria-pressed',hunt.deep===v);return b})),...hunt.deep?[el('div',{className:'line'},el('button',{textContent:'全部展开',onclick(){foldAll(false)}}),el('button',{textContent:'全部收起',onclick(){foldAll(true)}})),el('div',{id:'partTree'},...partRows(partTree))]:LOOK.filter(shows).map(lookChips),el('div',{id:'wreckOdds'}),el('p',{className:'empty',textContent:'选样子会立刻筛已经找到的，不用重新找。'+(hunt.deep?'这里是游戏零件表里的全部选项，哪一层都能直接点，点了下层就不用再点上层。同一组选多个是“任意一个”，不同组要同时满足；“常用样子”里选的也同时算数。':'同一类选多个是“任意一个”，“还要带的部件”是选中的都要有。')}))]:
+      ...models?[el('section',{className:'ask'},el('h3',{textContent:'样子'}),el('p',{className:'empty',textContent:'每一行是一项单独的要求，选了的各行要同时满足。'}),flat('hue','主色',HUES.map(([t,c])=>[t,t,c])),el('div',{className:'pick2',role:'group',ariaLabel:'怎么选样子'},...[[false,'常用样子'],[true,treeTitle()]].map(([v,t])=>{const b=el('button',{id:v?'treeTab':'',textContent:t,onclick(){hunt.deep=v;saveHunt();m.shown='';drawWreck()}});b.setAttribute('aria-pressed',hunt.deep===v);return b})),...hunt.deep?[el('div',{className:'line'},el('button',{textContent:'全部展开',onclick(){foldAll(false)}}),el('button',{textContent:'全部收起',onclick(){foldAll(true)}})),el('div',{id:'partTree'},...partRows(partTree))]:LOOK.filter(shows).map(lookChips),el('div',{id:'wreckOdds'}),el('p',{className:'empty',textContent:'选样子会立刻筛已经找到的，不用重新找。'+(hunt.deep?'这里是游戏零件表里的全部选项，哪一层都能直接点，点了下层就不用再点上层。同一组选多个是“任意一个”，不同组要同时满足；“常用样子”里选的也同时算数。':'同一类选多个是“任意一个”，“还要带的部件”是选中的都要有。')}))]:
         [el('p',{className:'warn',textContent:models===false?`现在只能列出位置，看不到样子：${modelsWhy}。`:'正在从游戏文件读取飞船模型。'})],
       el('section',{id:'wreckBar',className:'ask'},el('div',{className:'line'},el('button',{id:'wreckGo',className:'go',onclick:startWreck}),el('button',{id:'wreckStop',textContent:'停止',onclick(){askWreck({stop:1},'POST')}}),el('button',{id:'wreckMore',onclick(){wreckGoal=hunt.enough&&Math.min(wreckMatched,wreckWant())+hunt.enough;wreck.full=!!wreckGoal&&wreckMatched>=wreckGoal;askShips();if(wreck.full)drawWreck();else askWreck({more:1},'POST')}}),
         el('button',{textContent:'清除条件',onclick(){hunt.star=[];hunt.hue=[];hunt.parts=[];for(const[k]of LOOK)delete hunt[k];saveHunt();m.shown='';sifted()}}),el('button',{id:'wreckAgain',textContent:'接着上次找',onclick:resumeWreck}),goal),el('p',{id:'wreckSay',className:'empty',role:'status'})),

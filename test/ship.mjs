@@ -48,6 +48,8 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   const look = (...has) => ({ every: false, opts: [{ has }] }), ask = async (turn, rows, parts = []) => { await rule(turn, { looks: rows.map(r => r[1]), parts: parts.map(q => q[1]) }, [...rows.map(([name, l]) => ({ name, looks: [l] })), ...parts.map(([name, id]) => ({ name, parts: [id] }))]); await until(() => said.some(m => m.turn === turn && 'odds' in m)); return said.find(m => m.turn === turn && 'odds' in m) }
   send({ sample: 10000 }); let o = await ask(6, [['上翼反折', look('_WINGSO_OFLIP')], ['下面是腿', look('_WINGSU_LEGS')]]); ok('上下层能同时要求，不算冲突', o.odds > 50 && !o.clash.length, JSON.stringify(o))
   o = await ask(7, [['上层张开', look('_WINGS1C_OPENTOP', '_WINGS1H_OTOP')], ['下层张开', look('_WINGS1_OBOT', '_WINGS1H_OPENBOT')]], [['座舱 3', '_PIT_C']]); ok('说得出是哪两项冲突', o.odds === 0 && JSON.stringify(o.clash) === '[["上层张开","下层张开"]]', JSON.stringify(o))
+  const nine = [['座舱 2', '_PIT_B', 3], ['三叉', '_LIGHTS_C1', 12], ['上翼反折', '_WINGSO_OFLIP', 4], ['副翼', '_EXTRAWINGS_TOPS4Q', 2], ['腿', '_WINGSU_LEGS', 4], ['竖翼', '_WINGS_V', 3], ['护鼻', '_AFRONT_SNOUT2', 2], ['尖翼', '_AALTSKIRT_A', 2], ['机身 1', '_SKIRT_A', 2], ['光斑 1', '_ENGINEFLAME_1', 7], ['裙板 1', '_ASKIRTING_A6', 8]], real9 = nine.reduce((n, x) => n * x[2], 1)   // 每组几选一，乘起来就是真正的少见程度
+  o = await ask(8, [], nine); ok('极少见的估得出大约多少见，也不误报冲突', o.odds === 0 && !o.clash.length && o.guess > real9 / 2.5 && o.guess < real9 * 2.5, JSON.stringify([real9, o]))
   globalThis.fetch = net
 }
 const read = async p => new Bin(await get(p)), model = async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) }
