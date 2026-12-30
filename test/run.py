@@ -52,7 +52,8 @@ subprocess.run(["clang++", "-std=c++17", "-O1", "-arch", "arm64", "-Wl,-export_d
 open(T + "/rights", "w").write('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>')
 subprocess.run(["codesign", "-f", "-s", "-", "-o", "runtime", "--entitlements", T + "/rights", exe], check=True, capture_output=True)
 shutil.copy(R + "/launch", inst); shutil.copy(R + "/build/nmslive.dylib", inst + "/build"); shutil.copytree(R + "/web", inst + "/web")
-env = {"HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log", "NMS_LIVE_TEXT_AUTO": "晨星号·二型"}
+KEEP = 1200   # 模拟时把“早先取走的留多少艘”调小，好试丢弃
+env = {"NMS_LIVE_KEEP": str(KEEP), "HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log", "NMS_LIVE_TEXT_AUTO": "晨星号·二型"}
 log = lambda: open(T + "/log").read()
 
 def http(path, method="GET", headers=None):
@@ -420,6 +421,13 @@ try:
     a = wcall({}, "GET"); time.sleep(.2); b = wcall({}, "GET"); ok("找拦截机：能停止", not b["on"] and a["systems"] == b["systems"], (a["systems"], b["systems"]))
     n = b["total"]; r = wcall({"more": 1, "id": b["id"], "since": n}); time.sleep(.3); c = wcall({"id": b["id"], "since": n}, "GET"); ok("找拦截机：停了能接着找，编号不变", r["on"] and c["id"] == b["id"] and c["total"] > n and not {g[0] for g in c["list"]} & {g[0] for g in got}, c["total"])
     c = wcall({"id": b["id"], "since": c["total"]}, "GET"); time.sleep(.5); a = wcall({"id": b["id"], "since": c["total"]}, "GET"); time.sleep(.3); d = wcall({"id": b["id"], "since": c["total"]}, "GET"); ok("找拦截机：面板没取走一千艘就先等，免得找过头", a["on"] and a["total"] == c["total"] + 1000 == d["total"], (c["total"], a["total"], d["total"]))
+    # 不限数量：早就取走的从头丢，编号照旧；记住进度后能接着找，中间不漏
+    wcall({"stop": 1}); e = wcall({"id": d["id"], "since": 0}, "GET"); ok("找拦截机：找多少都不停，只丢最早取走的", 0 < e["first"] and len(e["list"]) == 1000 and e["total"] - e["first"] >= 1000 and e["total"] > KEEP, (e["first"], e["total"]))
+    r, one = wreck({"from": "10BE02804D0E"}, 600); wcall({"stop": 1}); r = wcall({"id": r["id"], "since": len(one)}, "GET"); one += r["list"]; ok("找拦截机：头一次不是接着找的", not r["resumed"] and len(one) == r["total"], (len(one), r["total"]))
+    r2, two = wreck({"from": r["from"], "galaxy": r["galaxy"], "mark": r["mark"]}, 900); wcall({"stop": 1}); r3, whole = wreck({"from": "10BE02804D0E"}, len(one) + 700); wcall({"stop": 1}); a = {g[0] for g in one}; b = [g[0] for g in one] + [g[0] for g in two if g[0] not in a]; n = min(len(b), len(whole))
+    ok("找拦截机：接着上次的进度找，不漏也不乱", r2["resumed"] and r2["systems"] > r["systems"] and n > len(one) + 300 and b[:n] == [g[0] for g in whole][:n], (len(one), len(two), len(whole), r["mark"]))
+    for q in ({"mark": "x", "from": "10BE02804D0E"}, {"mark": "1,2,3"}, {"mark": "999,0,0", "from": "10BE02804D0E"}): ok(f"找拦截机：拒绝错误的进度 {q}", "进度" in wcall({"start": 1, **q}).get("error", ""))
+    r, got = wreck({"from": "10BE02804D0E"}, 100); d = b = wcall({"id": r["id"], "since": len(got)}, "GET")
     call({"start": 1, "biome": "9", "size": "4"}); a = call({}, "GET"); c = wcall({"id": b["id"], "since": d["total"]}, "GET"); time.sleep(.4); b = call({}, "GET"); d = wcall({"id": c["id"], "since": c["total"]}, "GET"); ok("找拦截机和找行星可以同时进行", b["on"] and d["on"] and b["systems"] > a["systems"] and d["systems"] > c["systems"], (a["systems"], b["systems"], c["systems"], d["systems"]))
     a = rate(); call({"stop": 1}); wcall({"stop": 1}); b = rate(); ok("两样一起找时游戏照常走", a >= b * .5, (a, b))
     for q, why in (({"star": "5"}, "恒星颜色"), ({"star": "x"}, "恒星颜色"), ({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系")): ok(f"找拦截机：拒绝 {q}", why in wcall({"start": 1, **q}).get("error", ""), wcall({"start": 1, **q}))

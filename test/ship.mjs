@@ -1,6 +1,6 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
-import { Bin, HULL, Model, designer, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { Bin, HULL, Model, chooser, designer, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -15,21 +15,37 @@ for (const [seed, parts, coat] of KNOWN) {
 }
 let bare = 0, both = 0; for (let i = 1n; i <= 500n; i++) { const p = real(design(i * 0x9E3779B97F4A7C15n).parts); bare += !['_WINGS_V', '_WINGS_H', '_WINGS_B'].some(w => p.has(w)); both += p.has('_CARRIAGE_A') && p.has('_CARRIAGE_B') }
 ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80 && !both, [bare, both].join())
-// 面板上“全部零件”的筛选：直接取面板里的那几段代码来试。单独选中每一项，筛出来的应当正是抽中了它的船
+// 面板上部件树的筛选。单独选中每一项（不必先选上层），筛出来的应当正是抽中了它的船
 {
-  const page = await (await fetch(process.argv[2] + '/')).text(), names = page.slice(page.indexOf('const PART={}'), page.indexOf('let partTree=')), rule = page.match(/^const (partFits|wantsNone)=.*$/mg).join('\n')
-  const { PART, partFits, hunt } = new Function('partEmpty', names + '\nconst hunt={parts:[]}\n' + rule + '\nreturn{PART,partFits,hunt}')(id => !real.seen.has(id)), ships = [], odd = [], plain = []; let count = 0
-  for (let i = 1n; i <= 3000n; i++) { const all = design(i * 0x9E3779B97F4A7C15n).parts, p = real(all); ships.push({ all, parts: [...p], bare: [...all].filter(x => !p.has(x)) }) }
+  const page = await (await fetch(process.argv[2] + '/')).text(), names = page.slice(page.indexOf('const PART={}'), page.indexOf('let partTree=')), empty = id => !real.seen.has(id)
+  const { PART } = new Function(names + '\nreturn{PART}')(), ships = [], odd = [], plain = []; let count = 0
+  const sift = picked => { const test = chooser(design.tree, empty, new Set(picked)); return ships.filter(s => test(p => s.parts.has(p), p => s.bare.has(p))) }, same = (a, b) => a.length === b.length && a.every((s, i) => s === b[i])
+  for (let i = 1n; i <= 3000n; i++) { const all = design(i * 0x9E3779B97F4A7C15n).parts, p = real(all); ships.push({ all, parts: p, bare: new Set([...all].filter(x => !p.has(x))) }) }
   ;(function walk(groups, above) {
     for (const g of groups) for (const o of g) {
       if (g.length > 1) {
-        count++; if (PART[g[0].id]?.[1].length !== g.length) plain.push(o.id); hunt.parts = [...above, o.id]
-        const want = ships.filter(s => real.seen.has(o.id) ? s.parts.includes(o.id) : s.all.has(o.id)), got = ships.filter(s => partFits(s, design.tree)); if (!want.length || got.length !== want.length || got.some((s, i) => s !== want[i])) odd.push(`${o.id} ${got.length}/${want.length}`)
+        count++; if (PART[g[0].id]?.[1].length !== g.length) plain.push(o.id)
+        const want = ships.filter(s => real.seen.has(o.id) ? s.parts.has(o.id) : s.all.has(o.id)), got = sift([o.id]), full = sift([...above, o.id]); if (!want.length || !same(got, want) || !same(full, want)) odd.push(`${o.id} ${got.length}/${full.length}/${want.length}`)
       }
       walk(o.kids, g.length > 1 ? [...above, o.id] : above)
     }
   })(design.tree, [])
-  ok(`${count} 个零件选项都筛得对`, count >= 268 && !odd.length, odd.join()); ok('零件选项都有中文名', !plain.length, plain.join())
+  ok(`${count} 个零件选项单独点、连上层一起点都筛得对`, count >= 268 && !odd.length, odd.join()); ok('零件选项都有中文名', !plain.length, plain.join())
+  const two = sift(['_WINGS1H_OTOP', '_PIT_C', '_PIT_A']); ok('同一组任选其一、不同组都要满足', two.length > 0 && same(two, ships.filter(s => s.parts.has('_WINGS1H_OTOP') && (s.parts.has('_PIT_C') || s.parts.has('_PIT_A')))), two.length)
+  // 后台程序：存下、筛选、换条件、接着上次找
+  const said = []; let bell = () => {}; const net = globalThis.fetch
+  globalThis.postMessage = m => { said.push(m); bell() }; globalThis.fetch = u => net(String(u)[0] === '/' ? process.argv[2] + u : u)
+  await import('../web/wreck.js'); const send = data => globalThis.onmessage({ data }), until = async f => { for (const end = Date.now() + 20000; !f() && Date.now() < end;) await new Promise(r => { bell = r; setTimeout(r, 50) }); return f() }
+  const row = (_, i) => { const n = BigInt(i + 1); return [(n << 40n | 0x2804D0En).toString(16).toUpperCase().padStart(14, '0'), i, BigInt.asUintN(64, n * 0x9E3779B97F4A7C15n).toString(16).toUpperCase().padStart(16, '0'), i % 5, 1 + i % 8] }, all = Array.from({ length: 3000 }, row)
+  const rule = (turn, r) => send({ turn, rule: { star: [], hue: [], parts: [], looks: [], ...r } }), result = async turn => { const mine = () => said.filter(m => m.turn === turn && 'matched' in m); await until(() => mine().at(-1)?.busy === false && mine().at(-1).matched <= mine().flatMap(m => m.list).length); return mine().flatMap(m => m.list) }
+  send({ want: Infinity }); send({ start: 7, hits: [] }); await rule(1, { parts: ['_WINGS1H_OTOP'] }); for (let i = 0; i < 3000; i += 1000) await send({ id: 7, add: all.slice(i, i + 1000) }); await until(() => said.filter(m => m.stored).length === 3)
+  const need = p => ships.flatMap((s, i) => s.parts.has(p) ? [all[i][0]] : []), code = l => l.map(w => w.code).join()
+  let got = await result(1); ok('后台边存边筛，次序和内容都对', got.length > 0 && code(got) === need('_WINGS1H_OTOP').join() && got.every(w => { const o = all[parseInt(w.code.slice(0, 4), 16) - 1]; return o[1] === w.far && o[2] === w.seed && o[3] === w.star && o[4] === w.on && w.parts.includes('_WINGS1H_OTOP') }), got.length)
+  await rule(2, { parts: ['_PIT_C'], star: [1, 2] }); got = await result(2); ok('换了条件会重新筛已经找到的', got.length > 0 && code(got) === all.filter((w, i) => [1, 2].includes(w[3]) && ships[i].parts.has('_PIT_C')).map(w => w[0]).join(), got.length)
+  await rule(3, { looks: [{ every: false, opts: [{ none: ['_WINGS_V', '_WINGS_H', '_WINGS_B'] }] }] }); got = await result(3); ok('常用样子里的“没有”也筛得对', got.length > 0 && code(got) === all.filter((w, i) => !['_WINGS_V', '_WINGS_H', '_WINGS_B'].some(p => ships[i].parts.has(p))).map(w => w[0]).join(), got.length)
+  send({ start: 8, hits: all.slice(0, 5) }); send({ id: 8, add: all.slice(3, 10) }); await rule(4, {}); got = await result(4); ok('接着上次找：上次的船放回来，重复的不列两遍', code(got) === all.slice(0, 10).map(w => w[0]).join(), got.length)
+  send({ want: 4 }); await rule(5, {}); await until(() => said.some(m => m.turn === 5 && m.matched === 10)); ok('页面要几艘就只给几艘', said.filter(m => m.turn === 5 && m.list).flatMap(m => m.list).length === 4)
+  globalThis.fetch = net
 }
 const read = async p => new Bin(await get(p)), model = async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) }
 const take = await read('MODELS/COMMON/SPACECRAFT/SENTINELSHIP/ANIMS/SENTINELTAKEOFF.ANIM.MBIN'), first = pose(take, 0), last = pose(take, -1)
@@ -41,4 +57,4 @@ for (const p of [HULL + '.SCENE.MBIN', HULL.replace(/[^/]+$/, 'PARTS/WINGSB.SCEN
   const still = leaves(m.scene)[0].bones, start = leaves(m.scene, undefined, [], first)[0].bones, end = leaves(m.scene, undefined, [], last)[0].bones
   ok(`${p.split('/').at(-1)} 起飞动画从停泊的样子开始，最后变了样`, still.every((b, i) => far(b, start[i]) < .02) && still.some((b, i) => far(b, end[i]) > .5), still.map((b, i) => far(b, start[i]).toFixed(3)).join())
 }
-process.exitCode = bad ? 1 : 0
+process.exit(bad ? 1 : 0)

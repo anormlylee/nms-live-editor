@@ -140,3 +140,18 @@ export async function designer(load = get) {
   const tree = L => L.map(l => l.map(o => ({ id: o.id, kids: [...o.kids, ...o.refs.map(r => guides.get(r) || [])].flatMap(tree) })))
   return Object.assign(seed => { seed = BigInt.asUintN(64, seed); return { parts: pick(list, seed, p => guides.get(p)), coat: paint(layers, seed, colours(palettes, seed, most)) } }, { tree: tree(list) })
 }
+// 按零件筛选。picked 是点选的零件：同一组里选了几个就是任意一个；选了下层的零件，上面各层自然也要对。
+// 返回的函数接两个判断：这艘船看得见某零件吗、抽中了某零件但它是空的吗。只编译和点选有关的那几枝，几百万艘也筛得动
+export function chooser(tree, empty, picked) {
+  const under = o => o.kids.flat().some(k => picked.has(k.id) || under(k))
+  // 下面的细节选了“没有”，上级也可能整个是空的，比如横翼选了“没有”就是看不到机翼的横翼船
+  const wantsNone = o => o.kids.flat().some(k => picked.has(k.id) && empty(k.id) || wantsNone(k))
+  const build = groups => groups.flatMap(g => {
+    const on = g.length > 1 ? g.filter(o => picked.has(o.id) || under(o)) : g
+    const ways = on.map(o => ({ id: g.length > 1 ? o.id : '', bare: empty(o.id) || wantsNone(o), kids: build(o.kids) }))
+    return !ways.length || g.length < 2 && !ways[0].kids.length ? [] : [ways]
+  })
+  const fits = (rules, has, bare) => rules.every(ways => ways.some(w => (!w.id || has(w.id) || w.bare && bare(w.id)) && fits(w.kids, has, bare)))
+  const rules = build(tree)
+  return (has, bare) => fits(rules, has, bare)
+}

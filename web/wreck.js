@@ -1,5 +1,7 @@
-// 在后台算拦截机的外观：给一批种子，回每艘看得见的零件名、主色、点缀色、抽中了但没有模型的零件名；给 sample 就随便抽那么多艘，用来估算一种样子有多少见。读不到游戏文件时回 lost，内容是原因
-import { designer, solid } from './nms.js'
+// 在后台算拦截机的外观、存下找到的每一艘、按条件筛。页面只收合条件的那几艘，所以找几百万艘也不会卡
+// 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
+// 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘；lost 读不到游戏文件的原因；beat 该取下一批了
+import { chooser, designer, solid } from './nms.js'
 const ready = Promise.all([designer(), solid()])
 // 看上去是什么颜色由盖在外面的涂装定：一号是橙的，三号是黑的，二号透出底色，四号有自己的颜色。对照六十多张实际画出的图核对过
 export function hues(coat) {
@@ -11,11 +13,65 @@ export function hues(coat) {
     default: return [base, null]
   }
 }
+export function hueOf(c){   // 主色归到哪个色系
+  if (!c) return''
+  const[r,g,b]=c.map(v=>v/255),v=Math.max(r,g,b),d=v-Math.min(r,g,b),q=v?d/v:0
+  if(v<.2)return'黑'
+  if(q<.17)return v>.8?'白':'灰'
+  const h=(v===r?(g-b)/d+6:v===g?(b-r)/d+2:(r-g)/d+4)*60%360
+  return h>20&&h<62&&q<.45&&v>.8?'米':h<16||h>=340?'红':h<44?'橙':h<72?'黄':h<165?'绿':h<200?'青':h<232?'蓝':h<340?'紫':'红'
+}
+const TINTS = ['', '白', '灰', '黑', '米', '红', '橙', '黄', '绿', '青', '蓝', '紫']
+let design = null, real = null, plain = false   // plain：读不到游戏文件，只能列位置
+const loading = ready.then(([d, r]) => { design = d; real = r }, e => { plain = true; postMessage({ lost: e.message }) })
+function look(seed) { const d = design(seed), r = real(d.parts), [main, trim] = hues(d.coat); return { parts: [...r], bare: [...d.parts].filter(p => !r.has(p)), hue: hueOf(main), trim: hueOf(trim) } }
+
+// 每艘存成几个定长的数，按六万多艘一块。样子最多记两百万艘（约 160 兆），再后面的要重新筛时现算
+const BLOCK = 65536, WIDE = 10, LOOKS = 2000000, names = new Map
+const bitOf = n => names.get(n) ?? (names.set(n, names.size), names.size - 1)
+let id = -1, count = 0, blocks = [], hits = [], scan = 0, sent = 0, want = 0, rule = null, test = null, turn = 0, olds = null, sample = [], pumping = false, beat = 0
+function put([code, far, seed, star, on]) {
+  if (olds?.has(code)) return                                // 接着上次找时，开头会有几艘重复
+  const n = count++, at = n % BLOCK
+  if (!at) blocks.push({ code: new BigUint64Array(BLOCK), seed: new BigUint64Array(BLOCK), far: new Float32Array(BLOCK), star: new Uint8Array(BLOCK), on: new Uint8Array(BLOCK), ...n < LOOKS && !plain ? { parts: new Uint32Array(BLOCK * WIDE), bare: new Uint32Array(BLOCK * WIDE), hue: new Uint8Array(BLOCK), trim: new Uint8Array(BLOCK) } : {} })
+  const b = blocks[blocks.length - 1]
+  b.code[at] = BigInt('0x' + code); b.seed[at] = BigInt('0x' + seed); b.far[at] = far; b.star[at] = star; b.on[at] = on
+  if (!b.parts) return
+  const l = look(b.seed[at]), mark = (row, list) => { for (const p of list) { const k = bitOf(p); if (k < WIDE * 32) row[at * WIDE + (k >> 5)] |= 1 << (k & 31) } }
+  mark(b.parts, l.parts); mark(b.bare, l.bare); b.hue[at] = TINTS.indexOf(l.hue); b.trim[at] = TINTS.indexOf(l.trim)
+}
+function ship(n) {   // 还原成页面用的样子
+  const b = blocks[n / BLOCK | 0], at = n % BLOCK, w = { code: b.code[at].toString(16).toUpperCase().padStart(14, '0'), far: b.far[at], seed: b.seed[at].toString(16).toUpperCase().padStart(16, '0'), star: b.star[at], on: b.on[at] }
+  return plain ? { ...w, parts: null } : { ...w, ...look(b.seed[at]) }
+}
+// 一艘船合不合条件。rule：star 恒星颜色，hue 主色，parts 点选的零件，looks 常用样子（every 要全有；has 有其中一个零件，none 一个都没有）
+const passes = (hue, has, bare) => (!rule.hue.length || rule.hue.includes(hue)) && (!rule.parts.length || test(has, bare)) && rule.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
+function fits(n) {
+  const b = blocks[n / BLOCK | 0], at = n % BLOCK
+  if (rule.star.length && !rule.star.includes(b.star[at])) return false
+  if (plain || !(rule.hue.length || rule.parts.length || rule.looks.length)) return true
+  if (!b.parts) { const l = look(b.seed[at]); return passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p)) }
+  const bit = row => p => { const k = names.get(p); return k !== undefined && (row[at * WIDE + (k >> 5)] >>> (k & 31) & 1) === 1 }
+  return passes(TINTS[b.hue[at]], bit(b.parts), bit(b.bare))
+}
+function tell() {
+  const from = sent, list = []; while (sent < hits.length && sent < want) list.push(ship(hits[sent++]))
+  postMessage({ id, turn, matched: hits.length, busy: scan < count, from, list })
+}
+function pump() {   // 筛一小会儿就让一让，免得耽误取下一批
+  pumping = false; if (!rule) return
+  const end = performance.now() + 40; while (scan < count && (scan & 63 || performance.now() < end)) { if (fits(scan)) hits.push(scan); scan++ }
+  tell(); if (scan < count) again()
+}
+function again() { if (!pumping) { pumping = true; setTimeout(pump) } }
+const odds = () => { if (rule && sample.length) postMessage({ turn, odds: sample.filter(l => passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p))).length, of: sample.length }) }
 // 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会
-let beat = 0
-onmessage = async ({ data }) => {
+globalThis.onmessage = async ({ data }) => {
   if ('beat' in data) { clearInterval(beat); beat = data.beat ? setInterval(() => postMessage({ beat: true }), 300) : 0; return }
-  let design, real
-  try { [design, real] = await ready } catch (e) { return postMessage({ id: data.id, from: data.from, lost: e.message }) }
-  postMessage({ id: data.id, from: data.from, sample: data.sample, looks: (data.seeds || Array.from({ length: data.sample }, (_, i) => (BigInt(i + 1) * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn).toString(16))).map(s => { const d = design(BigInt('0x' + s)), r = real(d.parts); return [[...r], ...hues(d.coat), [...d.parts].filter(p => !r.has(p))] }) })
+  await loading                                              // 等着的消息按先后继续，次序不会乱
+  if ('want' in data) { want = data.want; if (rule) tell() }
+  if (data.rule) { rule = data.rule; turn = data.turn; test = design && chooser(design.tree, p => !real.seen.has(p), new Set(rule.parts)); hits = []; scan = sent = 0; odds(); again() }
+  if ('start' in data) { id = data.start; count = scan = sent = 0; blocks = []; hits = []; olds = null; const old = data.hits || []; old.forEach(put); olds = old.length ? new Set(old.map(w => w[0])) : null; again() }
+  if (data.add && data.id === id) { data.add.forEach(put); postMessage({ id, stored: true }); again() }
+  if (data.sample && design) { sample = Array.from({ length: data.sample }, (_, i) => look(BigInt.asUintN(64, BigInt(i + 1) * 0x9E3779B97F4A7C15n))); odds() }
 }

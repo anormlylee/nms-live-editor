@@ -155,7 +155,7 @@ precision highp float; uniform sampler2D c; out vec4 o; void main(){ o=textureLo
   return { prepare, draw, find: async name => { const [d, real] = await Promise.all([plans(), solids()]); for (let i = 1n; i < 4000n; i++) { const s = i * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn; const p = d(s).parts; if ((real.seen.has(name) ? real(p) : p).has(name)) return s.toString(16).padStart(16, '0') } throw Error('没有带 ' + name + ' 的船') } }
 })
 
-const shoot = async (ship, look, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; (await stage()).draw(await ship, c, look); return new Promise((ok, no) => c.toBlob(b => b ? ok(URL.createObjectURL(b)) : no(Error('画不出来')))) }
+const shoot = async (ship, look, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; (await stage()).draw(await ship, c, look); const png = c.toDataURL().split(',')[1]; if (!png) throw Error('画不出来'); return URL.createObjectURL(new Blob([Uint8Array.from(atob(png), v => v.charCodeAt(0))], { type: 'image/png' })) }   // 不用 toBlob：页面在后台时浏览器会让它每张拖一秒
 // 一艘船的缩略图
 export const portrait = async (seed, w = 360, h = 270) => shoot((await stage()).prepare(seed), { zoom: 1.45 }, w, h)
 // 只有某类零件的灰色小图：挑一艘带这个零件的船，只画这个零件

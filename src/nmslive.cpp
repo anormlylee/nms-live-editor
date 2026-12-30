@@ -1524,6 +1524,8 @@ struct Walk {
     struct Spot { int16_t x, y, z; float far; };
     std::vector<Spot> ring;
     size_t at = 0;
+    bool busy() const { return next <= last || purple < purpleEnd; }   // 当前星区还没走完
+    bool ended() const { return !busy() && at >= ring.size() && shell >= kSeekFar; }
     float light() const { return (at && at <= ring.size() ? ring[at - 1].far : shell) * kVoxelLight; }
 };
 static struct : Walk {
@@ -1713,7 +1715,7 @@ static void walkFrom(Walk &s, uint64_t code) {
 }
 // 走一步。遇到星系返回 1 并给出编号和距离；只是换了星区返回 0；走完返回 -1
 static int walkOn(Walk &s, bool plain, bool purple, uint64_t &system, float &light) {
-    if (s.next <= s.last || s.purple < s.purpleEnd) {
+    if (s.busy()) {
         const int n = s.next <= s.last ? s.next++ : s.purple++;
         const auto &v = s.ring[s.at - 1];
         system = static_cast<uint64_t>(n) << 40 | s.galaxy << 32 | voxelOf(v.x, v.y, v.z), light = v.far * kVoxelLight;
@@ -1947,15 +1949,19 @@ static Dice afterSpots(char *sys, char *data) {
 }
 
 struct Wreck { uint64_t system, seed; float light; int star, planets; };   // planets 每一位对应一颗有坠毁拦截机的行星
-static const size_t kWreckMost = 200000, kWreckAhead = 1000;   // 最多列多少艘；面板没取走的超过多少艘就先等等，免得找过头
+static const size_t kWreckAhead = 1000;   // 面板没取走的超过多少艘就先等等，免得找过头
+// 找多少艘都不停。最早的、面板早就取走的只留这么多（约 240 兆内存），再多就从头丢；只影响之后刷新面板时能重新取到多少
+static size_t wreckKeep() { static const size_t n = getenv("NMS_LIVE_MOCK") && getenv("NMS_LIVE_KEEP") ? atoi(getenv("NMS_LIVE_KEEP")) : 10000000; return n; }
 static struct : Walk {
     bool on = false;
     int id = 0;
     std::string problem, from;
     Wants star;
     uint64_t systems = 0, polled = 0;
-    size_t taken = 0;
-    std::vector<Wreck> found;
+    size_t taken = 0, dropped = 0;                           // 面板取走了多少；最早的丢掉了多少
+    std::deque<Wreck> found;
+    bool resumed = false;                                    // 是不是接着上次的进度找的
+    size_t total() const { return dropped + found.size(); }
 } gWreck;
 
 static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
@@ -2001,7 +2007,7 @@ static void wreckFrame() {
     Wants usual = s.star;
     usual.reset(4);
     const bool plain = s.star.none() || usual.any(), purple = s.star.none() || s.star[4];
-    for (uint64_t begin = micros(); s.on && s.found.size() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
+    for (uint64_t begin = micros(); s.on && s.total() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
         uint64_t system;
         float light;
         const int got = walkOn(s, plain, purple, system, light);
@@ -2016,7 +2022,7 @@ static void wreckFrame() {
                 for (int i = 0; i < planets; i++) bad |= wrecksOn(data + kInputs + i * kInputSize, system | static_cast<uint64_t>(i + 1) << 52) << i;
             if (bad) s.found.push_back({system, afterSpots(sys, data).skip(kDiceAfter).seed(), light, star, bad});
         }
-        if (s.found.size() >= kWreckMost) s.on = false;
+        while (s.found.size() > wreckKeep() && s.dropped < s.taken) s.found.pop_front(), s.dropped++;
         if (!s.problem.empty()) { s.on = false; say("找拦截机停止：%s", s.problem.c_str()); }
     }
 }
@@ -2027,13 +2033,15 @@ static std::string wreckState(const Args &a) {
     int since = 0, id = -1;
     num(a, "since", since), num(a, "id", id);
     const size_t from = id == s.id ? std::max(0, since) : 0;
-    s.taken = std::min(from, s.found.size());
-    char b[200];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"max\":%zu,\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size(), kWreckMost, static_cast<int>(s.galaxy));
+    s.taken = std::min(from, s.total());
+    const size_t first = std::max(s.taken, s.dropped);       // 这次从第几艘给起
+    char b[320];
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"first\":%zu,\"end\":%s,\"resumed\":%s,\"mark\":\"%d,%zu,%llu\",\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.total(), first, s.ended() ? "true" : "false", s.resumed ? "true" : "false",
+             s.shell, s.busy() ? s.at - 1 : s.at, static_cast<unsigned long long>(s.systems), static_cast<int>(s.galaxy));
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
-    for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
-        const Wreck &w = s.found[i];
-        snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,\"%016llX\",%d,%d]", i > from ? "," : "", static_cast<unsigned long long>(w.system), w.light, static_cast<unsigned long long>(w.seed), w.star, w.planets);
+    for (size_t i = first; i < s.total() && i < first + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
+        const Wreck &w = s.found[i - s.dropped];
+        snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,\"%016llX\",%d,%d]", i > first ? "," : "", static_cast<unsigned long long>(w.system), w.light, static_cast<unsigned long long>(w.seed), w.star, w.planets);
         out += b;
     }
     return out + "]}";
@@ -2045,7 +2053,7 @@ static std::string wreckSet(const Args &a) {
     if (!playing()) return fail("还没有进入存档，或者正在加载");
     if (a.count("more")) {
         if (!s.id || !s.problem.empty()) return fail("还没有开始找");
-        if (s.found.size() >= kWreckMost) return fail("已经列了二十万艘，请换个起点重新找");
+        if (s.ended()) return fail("已经找遍了起点周围 5 万光年");
         s.on = true;
         return wreckState(a);
     }
@@ -2059,6 +2067,11 @@ static std::string wreckSet(const Args &a) {
             if (c < '0' || c > '4') return fail("恒星颜色不正确");
             star.set(c - '0');
         }
+    int shell = 0;
+    unsigned long long at = 0, seen = 0;
+    auto mark = a.find("mark");                              // 上次的进度：第几圈、圈里第几个星区、看过多少个星系
+    const bool marked = mark != a.end();
+    if (marked && (sscanf(mark->second.c_str(), "%d,%llu,%llu", &shell, &at, &seen) != 3 || shell < 0 || shell > kSeekFar || !a.count("from"))) return fail("上次的进度读不懂，请重新找");
     uint64_t code;
     std::string from, bad = seekStart(sys, a, code, from);
     if (bad.empty()) bad = proveWreck(sys, code >> 32 & 0xFF);
@@ -2067,6 +2080,11 @@ static std::string wreckSet(const Args &a) {
     s = {};
     s.id = id + 1, s.on = true, s.from = from, s.star = star;
     walkFrom(s, code);
+    if (marked) {                                            // 从上次那个星区重新走起，少量星系会再看一遍，但不会漏
+        s.resumed = true, s.systems = seen;
+        if (shell) s.shell = shell, nextShell(s);
+        s.at = std::min<size_t>(at, s.ring.size());
+    }
     return wreckState(a);
 }
 
