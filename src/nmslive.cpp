@@ -33,6 +33,7 @@
 #include <thread>
 #include <vector>
 
+#include "gamefiles.h"
 #include "textinput.h"
 
 #define API __attribute__((visibility("default")))
@@ -2866,19 +2867,20 @@ static std::string decode(const std::string &s) {
     return r;
 }
 
-static void sendAll(int fd, const std::string &s) {
+static bool sendAll(int fd, const std::string &s) {
     for (size_t o = 0; o < s.size();) {
         ssize_t n = write(fd, s.data() + o, s.size() - o);
-        if (n <= 0) return;
+        if (n <= 0) return false;
         o += n;
     }
+    return true;
 }
 
-static void reply(int fd, int code, const char *type, const std::string &body, bool keep = false) {
+static void reply(int fd, int code, const char *type, const std::string &body) {
     char h[320];
-    snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: %s\r\n"
-             "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, type, body.size(), keep ? "max-age=604800" : "no-store");
-    sendAll(fd, h + body);
+    snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+             "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, type, body.size());
+    if (sendAll(fd, h)) sendAll(fd, body);   // 模型文件有几十兆，不和头拼在一起再抄一遍
 }
 
 // 面板上弹出的报错也写进日志，事后查得到。面板会不停刷新，同一处刷出的同一个报错只记一次，直到它恢复正常
@@ -2906,15 +2908,11 @@ static void serveFile(int fd, const char *name, const char *type) {
     reply(fd, 200, type, b);
 }
 
-// 飞船模型的文件。名字只许字母、数字、横线、下划线、点和斜杠，且不许有两个点连着，跑不出 web 目录
-static void serveStatic(int fd, const std::string &path) {
-    static const char *const kinds[][2] = {{".js", "text/javascript"}, {".html", "text/html"}, {".css", "text/css"}, {".json", "application/json"}, {".png", "image/png"}, {".glsl", "text/plain"}, {".bin", "application/octet-stream"}};
-    const char *type = nullptr;
-    for (auto &k : kinds) if (path.size() > strlen(k[0]) && !path.compare(path.size() - strlen(k[0]), std::string::npos, k[0])) type = k[1];
-    for (char c : path) if (!isalnum(static_cast<unsigned char>(c)) && !strchr("-_./", c)) type = nullptr;
-    std::string b;
-    if (!type || path.find("..") != std::string::npos || !readFile(path.c_str() + 1, b)) return reply(fd, 404, "text/plain", "没有这个文件");
-    reply(fd, 200, type, b, !path.compare(0, 7, "/ships/"));   // 模型不会变，让浏览器留着，缩略图才画得快
+// 画飞船要用的模型和贴图：直接从游戏安装目录里的资源包取，只读
+static void serveGame(int fd, const std::string &name) {
+    std::string b, why;
+    if (!gameFile(name, b, why)) return reply(fd, 404, "text/plain", why);
+    reply(fd, 200, "application/octet-stream", b);
 }
 
 // 物品库里的全部编号，顺序与文件一致。每条都以 [" 开头，这两个字符不会出现在别处
@@ -2955,7 +2953,9 @@ static void handle(int fd) {
     const char *json = "application/json";
     if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
-    if (method == "GET" && (path == "/wreck.js" || !path.compare(0, 7, "/ships/"))) return serveStatic(fd, path);
+    if (method == "GET" && path == "/ship.html") return serveFile(fd, "ship.html", "text/html");
+    for (const char *code : {"/nms.js", "/ship.js", "/wreck.js"}) if (method == "GET" && path == code) return serveFile(fd, code + 1, "text/javascript");
+    if (method == "GET" && !path.compare(0, 6, "/game/")) return serveGame(fd, path.substr(6));
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
     bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive";

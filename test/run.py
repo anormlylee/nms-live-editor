@@ -15,6 +15,36 @@ app = os.path.join(T, "No Man's Sky.app/Contents/MacOS")
 inst = os.path.join(T, "inst")
 os.makedirs(app); os.makedirs(inst + "/build"); os.makedirs(T + "/saves/st_1/cache"); os.makedirs(T + "/saves/cache")
 open(T + "/saves/st_1/save.hg", "w").write("存档内容")
+# 游戏资源包：一个自己造的，其余在本机装有游戏时接到真的上面，只读
+BANKS = "Contents/Resources/GAMEDATA/MACOSBANKS"
+REAL = next((p for p in [os.path.expanduser(f"~/Library/Application Support/Steam/steamapps/common/No Man's Sky/No Man's Sky.app/{BANKS}")] if os.path.isdir(p)), None)
+banks = os.path.join(T, "No Man's Sky.app", BANKS); os.makedirs(banks)
+def lz4(b):
+    """小压缩器：见过的四个字节就引用前面的，照 LZ4 的格式写；末尾十二个字节照抄"""
+    def more(n): return b"" if n < 15 else b"\xff" * ((n - 15) // 255) + bytes([(n - 15) % 255])
+    out, seen, i, done = b"", {}, 0, 0
+    while i < len(b) - 12:
+        k = b[i:i + 4]; j = seen.get(k, -1); seen[k] = i
+        if j < 0 or i - j > 65535: i += 1; continue
+        n = 4
+        while i + n < len(b) - 5 and b[j + n] == b[i + n]: n += 1
+        out += bytes([min(i - done, 15) << 4 | min(n - 4, 15)]) + more(i - done) + b[done:i] + struct.pack("<H", i - j) + more(n - 4); i += n; done = i
+    return out + bytes([min(len(b) - done, 15) << 4]) + more(len(b) - done) + b[done:]
+def pak(path, files, spoil=()):
+    names = "\r\n".join(files).encode(); parts = [names, *files.values()]; body = b""; index = b""; base = 0x30 + 32 * len(parts)
+    for d in parts: index += bytes(16) + struct.pack("<QQ", base + len(body), len(d)); body += d + bytes(-len(d) % 16)
+    chunks = [body[i:i + 65536].ljust(65536, b"\0") for i in range(0, len(body), 65536)]; pressed = [c if i % 3 == 2 else lz4(c) for i, c in enumerate(chunks)]   # 每三块留一块不压，真包里压不小的块就是原样存的
+    for i in spoil: pressed[i] = b"\xff" * 40
+    data = base + 8 * len(chunks)
+    with open(path, "wb") as f:
+        f.write(b"HGPAK\0\0\0" + struct.pack("<5Q", 2, len(parts), len(chunks), 1, data) + index + b"".join(struct.pack("<Q", len(c)) for c in pressed))
+        for c in pressed: f.write(c + bytes(-len(c) % 16))
+noise = bytes((i * i >> 5) & 255 for i in range(200000))
+PACKED = {"test/small.mbin": b"abc", "test/long.dds": noise, "test/same.bin": b"\x05" * 150000, "test/empty.mbin": b"", "test/tail.mbin": noise[:777]}
+size = sum(len(d) + -len(d) % 16 for d in PACKED.values()) + 64
+pak(banks + "/NMSARC.MetadataEtc.pak", {**{k.upper().replace("/", "\\") if "small" in k else k: v for k, v in PACKED.items()}, "test/pad.bin": bytes(131072), "test/bad.mbin": noise[:65536 * 2]}, spoil=[(size + 131072) // 65536 + 1])
+for f in os.listdir(REAL) if REAL else []:
+    if f != "NMSARC.MetadataEtc.pak": os.symlink(os.path.join(REAL, f), os.path.join(banks, f))
 exe = os.path.join(app, "No Man's Sky")
 subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@loader_path/libsteam_api.dylib", "-o", app + "/libsteam_api.dylib", R + "/test/mock_steam.c"], check=True)
 subprocess.run(["clang++", "-std=c++17", "-O1", "-arch", "arm64", "-Wl,-export_dynamic", "-o", exe, R + "/test/mock_game.cpp", app + "/libsteam_api.dylib"], check=True)
@@ -384,15 +414,30 @@ try:
     ok("没有面板标记不能找拦截机", http("/api/wreck?start=1", "POST")[0] == 403)
     open(T + "/odd", "w").close(); r = wcall({"start": 1}); os.remove(T + "/odd"); ok("外观与游戏里的对不上就不找，并记下差几个", "对不上" in r.get("error", "") and "拦截机外观对不上" in log() and "实际隔 89 个" in log(), (r, log()[-300:]))
     ok("找拦截机：恢复后能找", wreck({}, 5)[1]); wcall({"stop": 1})
-    os.makedirs(inst + "/web/ships/a", exist_ok=True); open(inst + "/web/ships/a/x.bin", "wb").write(bytes(range(256))); open(inst + "/web/secret.bin", "w").write("x"); open(inst + "/secret.js", "w").write("x")
-    raw = urllib.request.urlopen(f"http://127.0.0.1:{PORT}/ships/a/x.bin?v=1"); ok("飞船模型文件原样送出并允许缓存", raw.read() == bytes(range(256)) and "max-age" in raw.headers["Cache-Control"])
-    for q in ("/ships/../secret.bin", "/ships/%2e%2e/secret.bin", "/ships/../../secret.js", "/ships/a", "/ships/没有.png", "/secret.bin", "/ships//etc/passwd"): ok(f"不给看模型目录以外的文件 {q}", http(urllib.parse.quote(q, safe="/%"))[0] == 404)
+    # 飞船的模型和贴图：直接从游戏资源包里取
+    def game_file(name): return urllib.request.urlopen(f"http://127.0.0.1:{PORT}/game/{name}", timeout=20).read()
+    for name, data in PACKED.items(): ok(f"资源包里的文件原样取出 {name}", game_file(name) == data)
+    r = http("/game/test/bad.mbin"); ok("资源包坏了只说读不出", r[0] == 404 and "读不出" in r[1], r)
+    for q in ("/game/test/none.mbin", "/game/", "/game/../save.hg", "/game//etc/passwd"): ok(f"没有的文件说没有 {q}", http(q)[0] == 404 and "没有" in http(q)[1], http(q))
+    for q in ("/ship.js", "/nms.js", "/wreck.js", "/ship.html"): ok(f"画飞船的程序能取到 {q}", http(q)[0] == 200)
+    for q in ("/secret.js", "/../secret.js", "/ships/a.js"): ok(f"不给看别的文件 {q}", http(q)[0] == 404)
+    node = shutil.which("node", path=os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin")
+    if REAL and node:
+        r = subprocess.run([node, R + "/test/ship.mjs", f"http://127.0.0.1:{PORT}"], capture_output=True, text=True, timeout=120)
+        for line in r.stdout.splitlines(): ok(line[2:], line[0] == "+")
+        ok("用真实游戏文件核对飞船外观", r.returncode == 0 and r.stdout.count("+") >= 5, r.stderr[-600:])
+    else: print("跳过  用真实游戏文件核对飞船外观：本机没装游戏或没有 node")
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
     # 建造互通：真读一遍模拟游戏里的建造表
     def dive(up=None, v=None): return json.loads(http("/api/dive" + ("" if up is None else f"?up={up}&speed={v}"), "GET" if up is None else "POST", {} if up is None else {"X-NMS-Live": "1"})[1])
     def swim(way):   # 按住一会儿，返回稳定速度、潜艇和陆地车的最高速度
-        game(("swim", 0, 0, 0, 0, way)); time.sleep(.6); w, *r = map(float, open(T + "/swim").read().split()); assert w == way; return r
+        game(("swim", 0, 0, 0, 0, way)); time.sleep(.6); old = None
+        for _ in range(50):   # 电脑忙时帧数少，等速度不再变了才算数
+            now = list(map(float, open(T + "/swim").read().split()))
+            if now and now[0] == way and now == old: break
+            old = now; time.sleep(.1)
+        assert now[0] == way; return now[1:]
     near = lambda a, b: abs(a - b) < abs(b) * .02; SLOW = 57.1   # 没装引擎升级时，上浮原速会被最高速度限制压低一点（装了约 61.5）
     r = dive(); ok("升降：读取不改动", r.get("speed") == [85, 62] and r["usual"] == [True, True] and near(swim(-1)[0], -85.2) and near(swim(1)[0], SLOW), r)
     r = dive(0, 1000); ok("下潜：调到 1000，上浮不变", r["speed"] == [1000, 62] and near(swim(-1)[0], -1000) and near(swim(1)[0], SLOW) and swim(1)[1:] == [22, 22], r)
