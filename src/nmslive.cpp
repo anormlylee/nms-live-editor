@@ -1389,7 +1389,7 @@ static struct {
 static std::string gSeekProblem = "还没检查";   // 非空时只停用找行星
 static const int kGeneratorSize = 0xC10, kPlanetData = 0x3AE0, kPurpleCount = 0x78, kPurpleStart = 0x7C, kStarColour = 0x6A0;
 enum { pRainbow = 0x1E40, pFilter = 0x1E44, pStorm = 0x1E48, pSky = 0x1E34, pTerrainSeed = 0x2AE0, pRings = 0x2020, pSea = 0x3178, pSeed = 0x3220, pContinents = 0x32B4, pBiome = 0x32B8, pSub = 0x32BC,
-       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pWater = 0x3518, pFoam = 0x351C, pIndex = 0x353C, gDice = 0xBA4, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
+       pClass = 0x32C0, pSize = 0x32C4, pStar = 0x32C8, pRelief = 0x32CC, pPrime = 0x32D0, pGuard = 0x34CC, pBuildings = 0x3528, pWater = 0x3518, pFoam = 0x351C, pIndex = 0x353C, gDice = 0xBA4, pAbandoned = 0x3ACF, pEmpty = 0x3AD0, pGas = 0x3AD1 };
 
 static uint32_t strWord(int reg, int base, int at) { return 0xB9000000 | static_cast<uint32_t>(at / 4) << 10 | base << 5 | reg; }   // str w寄存器, [x基址, #位置]
 static void checkSeek() {
@@ -1830,16 +1830,18 @@ static std::string seekSet(const Args &a) {
 }
 
 // ---------------------------------------------------------------- 找拦截机：坠毁的哨兵飞船
-// 游戏给每个星系定一个外观种子，这个星系里坠毁的拦截机都长一个样；只有哨兵腐化的行星上才有。
+// 游戏给每个星系定一个外观种子，这个星系里坠毁的拦截机都长一个样；只有哨兵腐化的行星上才有，
+// 而且那里得有这类坠毁点：无人星系，死寂、怪异、水世界和气态巨行星都没有（游戏的建筑表里密度为 0，种族为“无”时整类跳过）。
 // 种子出自星系那串随机数：生成小行星时按星系编号从头开始，之后每一步用掉几个是固定的，
 // 只有“行星附近的定位点”一步随行星多少、远近而变，所以这一步交给游戏自己算，其余的直接跳过
 static struct {
     void (*locators)(void *, void *);
-    void *make, *rocks;                                      // 完整生成、小行星：只用来核对位置，不调用
+    void *make, *rocks, *race;                               // 完整生成、小行星、种族：只用来核对位置，不调用
 } W;
 static std::string gWreckProblem = "还没检查";   // 非空时只停用找拦截机
 static const int kStars = 0x523740, kStarsSize = 0x6D0;      // 星系生成器
-enum { gSpots = 0x500, gSpotCount = 0x504, gStarDice = 0x510, dSeed = 0x2480, dSeeded = 0x2488, dWreck = 0x2490, dWrecked = 0x2498 };
+enum { gSpots = 0x500, gSpotCount = 0x504, gStarDice = 0x510, dSeed = 0x2480, dSeeded = 0x2488, dWreck = 0x2490, dWrecked = 0x2498, dRace = 0x2534 };
+static const int kNoRace = 7;                                // 无人星系
 static const int kDiceBefore = 6 + 4;                        // 空间站、天空
 static const int kDiceAfter = 3 + 2 * (21 + 21);             // 商船间隔；21 艘来往飞船和 21 艘固定飞船，每艘两个
 
@@ -1853,6 +1855,7 @@ static void checkWreck() {
     get(W.locators, "_ZN23cGcSolarSystemGenerator16GenerateLocatorsERNS_14GenerationDataE");
     get(W.make, "_ZN23cGcSolarSystemGenerator8GenerateERK7cTkSeedRK28cGcGalaxyAttributesAtAddressRNS_14GenerationDataE");
     get(W.rocks, "_ZN23cGcSolarSystemGenerator15GenerateInfomapERNS_14GenerationDataE");
+    get(W.race, "_ZN18cGcPlanetGenerator19GenerateInhabitantsER13cGcPlanetData");
     gWreckProblem = !lost.empty() ? lost : gSeekProblem;
     if (!gWreckProblem.empty() || getenv("NMS_LIVE_MOCK")) return;
     auto need = [](const void *fn, int bytes, uint32_t v, const char *what) { if (!contains(fn, bytes / 4, v)) gWreckProblem = std::string("星系资料的位置对不上：") + what; };
@@ -1862,6 +1865,8 @@ static void checkWreck() {
     need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xF9000000 | gStarDice / 8 << 10 | 20 << 5 | 8, "随机数");
     need(W.rocks, 0x44, strWord(9, 0, gStarDice), "随机数的起点");
     need(W.make, 0x1500, 0xF9000000 | dWreck / 8 << 10 | 9 << 5 | 8, "外观种子");
+    need(W.race, 0xAC, 0xB9400000 | dRace / 4 << 10 | 8 << 5 | 8, "种族");
+    need(reinterpret_cast<void *>(S.basics), 0x4EC, strWord(28, 19, pBuildings), "建筑密度");
 }
 
 struct Dice {   // 游戏的随机数
@@ -1901,7 +1906,7 @@ static Dice afterSpots(char *sys, char *data) {
     return {peek<uint32_t>(stars, gStarDice), peek<uint32_t>(stars, gStarDice + 4)};
 }
 
-struct Wreck { uint64_t system, seed; float light; int star, planets; };   // planets 每一位对应一颗腐化行星
+struct Wreck { uint64_t system, seed; float light; int star, planets; };   // planets 每一位对应一颗有坠毁拦截机的行星
 static const size_t kWreckMost = 50000, kWreckAhead = 300;   // 最多列多少艘；面板没取走的超过多少艘就先等等，免得找过头
 static struct : Walk {
     bool on = false;
@@ -1930,6 +1935,11 @@ static std::string proveWreck(char *sys) {
     say("拦截机外观对不上：星系 %013llX，应为 %016llX，实际隔 %d 个（按 %d 个算的）", static_cast<unsigned long long>(here), static_cast<unsigned long long>(real), off, kDiceAfter);
     return "算出的外观与游戏里当前星系的对不上，已停止";
 }
+static bool wrecksOn(char *in, uint64_t code) {   // 这颗行星上有没有坠毁的拦截机
+    if (guardOf(in, code) != 3) return false;
+    const int buildings = peek<int>(gPlanet, pBuildings);     // 少、中、多、半怪异才有；死寂、怪异、水世界、气态巨行星没有
+    return (buildings >= 1 && buildings <= 3) || buildings == 5;
+}
 static void wreckFrame() {
     auto &s = gWreck;
     if (!s.on || *seekWait(s.polled)) return;
@@ -1950,8 +1960,8 @@ static void wreckFrame() {
             const int star = peek<int>(gAttributes, kStarAttributes + kStarColour), planets = peek<int>(data, kPlanets);
             s.systems++;
             int bad = 0;
-            if (s.star.none() || s.star[star])
-                for (int i = 0; i < planets; i++) bad |= (guardOf(data + kInputs + i * kInputSize, system | static_cast<uint64_t>(i + 1) << 52) == 3) << i;
+            if ((s.star.none() || s.star[star]) && peek<int>(data, dRace) != kNoRace)
+                for (int i = 0; i < planets; i++) bad |= wrecksOn(data + kInputs + i * kInputSize, system | static_cast<uint64_t>(i + 1) << 52) << i;
             if (bad) s.found.push_back({system, afterSpots(sys, data).skip(kDiceAfter).seed(), light, star, bad});
         }
         if (s.found.size() >= kWreckMost) s.on = false;
@@ -1969,7 +1979,7 @@ static std::string wreckState(const Args &a) {
     char b[200];
     snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size());
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
-    for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星腐化
+    for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
         const Wreck &w = s.found[i];
         snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,\"%016llX\",%d,%d]", i > from ? "," : "", static_cast<unsigned long long>(w.system), w.light, static_cast<unsigned long long>(w.seed), w.star, w.planets);
         out += b;

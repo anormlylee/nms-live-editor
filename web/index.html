@@ -642,7 +642,7 @@ function drawShip(){
   const view=SHIPS+new URLSearchParams({ship:'offline/robot/'+w.seed}),codes=w.at.map(n=>runesOf(n.toString(16).toUpperCase()+w.code.slice(1))),name=o=>o[0]
   const looks=w.parts?[['主色',w.hue||'没有上色'],...w.trim&&w.trim!==w.hue?[['点缀色',w.trim]]:[],...LOOK.slice(0,1).concat(LOOK.slice(1).filter(r=>r[2].some(o=>o[1].length&&has(w,o[1])))).map(r=>[r[1],r[2].filter(o=>o[1].length?has(w,o[1]):!r[2].some(v=>v[1].length&&has(w,v[1]))).map(name).join('、')])]:[]
   side.replaceChildren(...models?[el('iframe',{id:'wreckView',title:'拦截机的立体模型，拖动可以转，滚轮缩放',src:view,onload(){try{const d=this.contentDocument;d.head.append(Object.assign(d.createElement('style'),{textContent:'body{padding:0;background:#10151a}canvas{margin:6px 0 0}#state,#help{display:none}'}))}catch{}}}),el('p',{textContent:'拖动可以转，滚轮缩放。'}),el('button',{textContent:'在新标签页放大看',onclick(){open(view,'_blank','noopener')}})]:[],
-    el('h3',{textContent:codes.length>1?`这个星系有 ${codes.length} 颗腐化行星，去哪颗都行`:'坠毁在这颗腐化行星上'}),
+    el('h3',{textContent:codes.length>1?`这个星系有 ${codes.length} 颗行星上有坠毁的拦截机，去哪颗都行`:'坠毁在这颗腐化行星上'}),
     ...codes.map(c=>el('div',{},mini(c),el('p',{textContent:`${c[0]} 号行星，代码 ${c}`}))),
     el('button',{textContent:'以它为起点继续找',onclick(){hunt.away=true;hunt.from=codes[0];saveHunt();$('main').shown='';$('main').scrollTop=0;drawWreck()}}),
     el('dl',{className:'facts'},...[['离起点',light(w.far)],['恒星颜色',ROW.star.o[w.star][1]],...looks,['外观种子',w.seed]].flatMap(([t,v])=>[el('dt',{textContent:t}),el('dd',{textContent:v})])),

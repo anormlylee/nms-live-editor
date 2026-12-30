@@ -14,7 +14,7 @@ loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|B
 dive = {n for n in names if re.search("cGcVehicleComponent(23UpdateUnderwaterControl|13UpdateControl|E12GetComponent|E16GetNumComponents)|gGcVehicleGlobals", n)}   # 潜艇升降速度用的，对不上只停用这一项
 menu = {n for n in names if re.search("cGcBuildMenu(7Prepare|19BuildBuildingGroups)|cGcQuickMenu|cGcHUDManager|13GetHUDManager", n)}   # 货船菜单补分类用的，对不上只停用这一项
 ship = {n for n in names if re.search("GetCorvetteComplexityLimit|gGcBuildableShipGlobals", n)}   # 护卫舰部件上限用的，对不上只停用这一项
-wreck = {n for n in names if re.search("SolarSystemGenerator(16GenerateLocators|8Generate|15GenerateInfomap)", n)}   # 找拦截机用的，对不上只停用这一项
+wreck = {n for n in names if re.search("SolarSystemGenerator(16GenerateLocators|8Generate|15GenerateInfomap)|19GenerateInhabitants", n)}   # 找拦截机用的，对不上只停用这一项
 build -= loose; names -= wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
@@ -110,13 +110,14 @@ with tempfile.TemporaryDirectory() as t:
         f.seek(sym[next(n for n in dive if "13Update" in n)]); w = array.array("I", f.read(0x1400)); f.close()
         dlost += [k for k, v in (("升降输入", 0xBD168E60), ("水下推力", 0xBD439100)) if v not in w]
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
-    # 找拦截机：随机数在星系生成器的 0x510，定位点列表在 0x500，外观种子在星系资料的 0x2490，星系生成器在星系的 0x523740
+    # 找拦截机：随机数在星系生成器的 0x510，定位点列表在 0x500，外观种子在星系资料的 0x2490、种族在 0x2534，建筑密度在行星资料的 0x3528，星系生成器在星系的 0x523740
     wrlost = sorted(wreck - sym.keys())
     if not wrlost:
-        f = open(thin, "rb"); full = lambda part: next(k for k in wreck | far if part in k)
+        f = open(thin, "rb"); full = lambda part: next(k for k in wreck | far | seek if part in k)
         for n, size, want in (("31GenerateSystemDataFromDiscovery", 0xC4, [0x91400000 | 0x523 << 10 | 8 << 5 | 8, 0x91000000 | 0x740 << 10 | 8 << 5]),
                               ("16GenerateLocators", 0xBF8, [0xB9400000 | 0x504 // 4 << 10 | 20 << 5 | 1, 0xF9000000 | 0x510 // 8 << 10 | 20 << 5 | 8]),
-                              ("15GenerateInfomap", 0x44, [0xB9000000 | 0x510 // 4 << 10 | 9]), ("SolarSystemGenerator8Generate", 0x1500, [0xF9000000 | 0x2490 // 8 << 10 | 9 << 5 | 8])):
+                              ("15GenerateInfomap", 0x44, [0xB9000000 | 0x510 // 4 << 10 | 9]), ("SolarSystemGenerator8Generate", 0x1500, [0xF9000000 | 0x2490 // 8 << 10 | 9 << 5 | 8]),
+                              ("19GenerateInhabitants", 0xAC, [0xB9400000 | 0x2534 // 4 << 10 | 8 << 5 | 8]), ("PlanetGenerator14GenerateBasics", 0x4EC, [0xB9000000 | 0x3528 // 4 << 10 | 19 << 5 | 28])):
             f.seek(sym[full(n)]); w = array.array("I", f.read(size)); wrlost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
         f.close()
     slost = sorted(seek - sym.keys())

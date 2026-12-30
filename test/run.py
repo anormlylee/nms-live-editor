@@ -366,13 +366,14 @@ try:
         while r["ok"] and r["on"] and len(got) < enough and time.time() < end: time.sleep(.03); r = wcall({"since": len(got), "id": r["id"]}, "GET"); got += r["list"]
         return r, got
     stand(0, 0)
-    bad_at = lambda n: sum(1 << i - 1 for i in range(1, 5) if mix(i << 52 | n << 40 | home, 5) % 4 == 3)
+    # 腐化还不够：无人星系（种族 7）没有，死寂 0、怪异 4、水世界 6、气态巨行星 7 也没有
+    bad_at = lambda n: 0 if mix(n << 40 | home, 13) % 8 == 7 else sum(1 << i - 1 for i in range(1, 5) if mix(i << 52 | n << 40 | home, 5) % 4 == 3 and mix(i << 52 | n << 40 | home, 12) % 8 in (1, 2, 3, 5))
     all_n = [*range(1, count(home) + 1), *range(0x3E9, 0x3EE)]; starof = lambda n: 4 if n >= 0x3E9 else (n * 7 + (home & 0xFF)) % 4
     for q in ({}, {"star": "0,2"}, {"star": "4"}):
         pick = set(map(int, q["star"].split(","))) if q else {0, 1, 2, 3, 4}
         need = [[f"{n << 40 | home:014X}", 0, f"{look(n << 40 | home):016X}", starof(n), bad_at(n)] for n in all_n if bad_at(n) and starof(n) in pick]
         r, got = wreck({"from": "10BE02804D0E", **q}, len(need) + 1); wcall({"stop": 1})
-        ok(f"找拦截机：不漏不多，外观种子和腐化行星都对 {q or '不限'}", need and [g for g in got if g[1] == 0] == need and all(g[3] in pick for g in got), (len(need), len(got), r, got[:1], need[:1]))
+        ok(f"找拦截机：不漏不多，外观种子和有坠毁点的行星都对 {q or '不限'}", need and [g for g in got if g[1] == 0] == need and all(g[3] in pick for g in got), (len(need), len(got), r, got[:1], need[:1]))
     ok("找拦截机：由近到远", [g[1] for g in got] == sorted(g[1] for g in got) and got[-1][1] > 0 and r["from"] == "10BE02804D0E", got[-1:])
     a = wcall({}, "GET"); time.sleep(.2); b = wcall({}, "GET"); ok("找拦截机：能停止", not b["on"] and a["systems"] == b["systems"], (a["systems"], b["systems"]))
     n = b["total"]; r = wcall({"more": 1, "id": b["id"], "since": n}); time.sleep(.3); c = wcall({"id": b["id"], "since": n}, "GET"); ok("找拦截机：停了能接着找，编号不变", r["on"] and c["id"] == b["id"] and c["total"] > n and not {g[0] for g in c["list"]} & {g[0] for g in got}, c["total"])

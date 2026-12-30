@@ -262,7 +262,7 @@ struct cGcPlanetGenerator {
     X void GenerateQueryInfo(PlanetGenerationQuery &, cGcPlanetGenerationInputData const &, unsigned long, bool); X void ReseedTo(cGcPlanetData &, eGenerationSeed);
     X void GenerateBasics(cGcPlanetData &, int, unsigned long const &, bool); X void GenerateWeather(cGcPlanetData &, int, unsigned long); X void GenerateScreenFilter(cGcPlanetData &, unsigned long);
     X void GenerateSubstances(cGcPlanetData &, unsigned long); X void GenerateTerrainSetting(cGcPlanetData &); X void GenerateTerrain(cGcPlanetData &); X void GenerateColourPalettes(cGcPlanetData &);
-    X void GenerateSky(cGcPlanetData &); X void GenerateWater(cGcPlanetData &, bool); X cTkVector3 DeriveWaterColour(int); X void GenerateInfo(cGcPlanetData &);
+    X void GenerateSky(cGcPlanetData &); X void GenerateWater(cGcPlanetData &, bool); X cTkVector3 DeriveWaterColour(int); X void GenerateInfo(cGcPlanetData &); X void GenerateInhabitants(cGcPlanetData &);
     char raw[0xC10]; };
 struct cGcWonderUtils {
     X static void GenerateSystemDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &);
@@ -287,7 +287,7 @@ static unsigned mix(unsigned long ua, int salt) { unsigned h = (unsigned(ua) ^ u
 void cGcGalaxyAttributeGenerator::ClassifyVoxel(cGcGalacticVoxelCoordinate const &c, cGcGalaxyVoxelAttributesData &a) { if (!c.ok) abort(); int *p = reinterpret_cast<int *>(reinterpret_cast<char *>(&a) + 0x78); p[0] = 5; p[1] = 0x3E9; }
 void cGcGalaxyAttributeGenerator::ClassifyStarSystem(unsigned long ua, cGcGalaxyStarAttributesData &a) { *reinterpret_cast<int *>(reinterpret_cast<char *>(&a) + 0x6A0) = starOf(ua); }
 void cGcWonderUtils::GenerateSystemDataFromDiscovery(unsigned long const &ua, cGcSolarSystemData &d, cGcGalaxyAttributesAtAddress &a) {
-    *reinterpret_cast<int *>(d.raw + 0x2544) = 4; *reinterpret_cast<int *>(a.raw + 0x750) = starOf(ua);
+    *reinterpret_cast<int *>(d.raw + 0x2544) = 4; *reinterpret_cast<int *>(a.raw + 0x750) = starOf(ua); *reinterpret_cast<int *>(d.raw + 0x2534) = mix(ua & 0xFFFFFFFFFFFFFul, 13) % 8;
     *reinterpret_cast<unsigned long *>(d.raw + 0x2480) = ua & 0xFFFFFFFFFFFFFul; d.raw[0x2488] = 1; *reinterpret_cast<unsigned long *>(kSys + 0x523740 + 0x6B0) = kAvoid = ua & 0xFFFFFFFFFFFFFul;
     for (int i = 0; i < 4; i++) { unsigned long me = (ua & 0xFFFFFFFFFFFFFul) | (unsigned long)(i + 1) << 52; char *in = d.raw + 0x2180 + i * 0x58; *reinterpret_cast<int *>(in) = i; *reinterpret_cast<unsigned long *>(in + 0x20) = me * 3; in[0x28] = 1;
         *reinterpret_cast<int *>(in + 0x30) = starOf(ua) == 4 && i == 0 ? 14 : mix(me, 1) % 8; *reinterpret_cast<int *>(in + 0x34) = 1 + mix(me, 2) % 27; *reinterpret_cast<int *>(in + 0x40) = mix(me, 3) % 4; *reinterpret_cast<int *>(in + 0x48) = starOf(ua); in[0x4D] = mix(me, 4) % 4 == 0; } }
@@ -299,7 +299,8 @@ static unsigned long worldOf(cGcPlanetData &d, int step) { if (kNow != &d || kSt
 void cGcPlanetGenerator::ReseedTo(cGcPlanetData &d, eGenerationSeed n) { if (!d.raw[0x3228]) abort(); kNow = &d; kStep = n;
     unsigned long me = d.at<unsigned long>(0x3220) / 3; *reinterpret_cast<unsigned *>(raw + 0xBA4) = mix(me, 30 + n), *reinterpret_cast<unsigned *>(raw + 0xBA8) = mix(me, 60 + n); }
 void cGcPlanetGenerator::GenerateInfo(cGcPlanetData &) { abort(); }
-void cGcPlanetGenerator::GenerateBasics(cGcPlanetData &d, int, unsigned long const &ua, bool) { STEP(0); if (ua != me) abort(); d.at<int>(0x34CC + 0x18) = 9; d.at<int>(0x34CC + 0x30) = mix(me, 5) % 4; }
+void cGcPlanetGenerator::GenerateBasics(cGcPlanetData &d, int, unsigned long const &ua, bool) { STEP(0); if (ua != me) abort(); d.at<int>(0x34CC + 0x18) = 9; d.at<int>(0x34CC + 0x30) = mix(me, 5) % 4; d.at<int>(0x3528) = mix(me, 12) % 8; }
+void cGcPlanetGenerator::GenerateInhabitants(cGcPlanetData &) { abort(); }
 void cGcPlanetGenerator::GenerateWeather(cGcPlanetData &d, int, unsigned long) { STEP(12); d.at<int>(0x1E48) = mix(me, 6) % 4; d.at<int>(0x1E40) = mix(me, 7) % 4; }
 void cGcPlanetGenerator::GenerateScreenFilter(cGcPlanetData &d, unsigned long) { STEP(12); d.at<int>(0x1E44) = mix(me, 8) % 84; }
 void cGcPlanetGenerator::GenerateSubstances(cGcPlanetData &d, unsigned long) { STEP(19); (void)me; }
