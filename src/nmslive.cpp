@@ -2640,6 +2640,16 @@ static void reply(int fd, int code, const char *type, const std::string &body) {
     sendAll(fd, h + body);
 }
 
+// 面板上弹出的报错也写进日志，事后查得到。面板会不停刷新，同一处刷出的同一个报错只记一次，直到它恢复正常
+static void noteFail(const std::string &path, bool post, const std::string &body) {
+    static std::mutex m;
+    static auto &last = *new std::map<std::string, std::string>;   // 故意不释放：游戏退出时别的线程可能还在用
+    std::lock_guard<std::mutex> g(m);
+    bool failed = !body.compare(0, 11, "{\"ok\":false");
+    if (failed && (post || last[path] != body)) say("面板报错 %s：%s", path.c_str(), body.substr(0, 400).c_str());
+    if (!post) last[path] = failed ? body : "";
+}
+
 static bool readFile(const char *name, std::string &b) {
     FILE *f = fopen((std::string(getenv("NMS_LIVE_ROOT") ?: ".") + "/web/" + name).c_str(), "rb");
     if (!f) return false;
@@ -2699,22 +2709,23 @@ static void handle(int fd) {
     int on = -1;
     if (!(method == "GET" && (state || fit || rolls || hot || seek || build || ship || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
-    if (!gProblem.empty()) return reply(fd, 200, json, fail("与当前游戏版本不兼容，已停用：" + gProblem));
+    auto answer = [&](const std::string &body) { noteFail(path, method == "POST", body); reply(fd, 200, json, body); };
+    if (!gProblem.empty()) return answer(fail("与当前游戏版本不兼容，已停用：" + gProblem));
     int times = -1, limit = -1;
     if (build && method == "POST") {
         bool has = args.count("on"), more = args.count("times");
-        if ((has || !more) && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return reply(fd, 200, json, fail("开关不对"));
-        if (more && (!num(args, "times", times) || times < 1 || times > kTimesMost)) return reply(fd, 200, json, fail("倍数要在 1 到 100 之间"));
+        if ((has || !more) && (!num(args, "on", on) || on < 0 || on >= 1 << kBuildKinds)) return answer(fail("开关不对"));
+        if (more && (!num(args, "times", times) || times < 1 || times > kTimesMost)) return answer(fail("倍数要在 1 到 100 之间"));
     }
-    if (ship && method == "POST" && (!num(args, "limit", limit) || limit < 0 || limit > kShipMost)) return reply(fd, 200, json, fail("上限要在 1 到 100,000 之间"));
+    if (ship && method == "POST" && (!num(args, "limit", limit) || limit < 0 || limit > kShipMost)) return answer(fail("上限要在 1 到 100,000 之间"));
     int speed = -1, up = 0;
-    if (dive && method == "POST" && (!num(args, "up", up) || up < 0 || up > 1)) return reply(fd, 200, json, fail("要说明改下潜还是上浮"));
-    if (dive && method == "POST" && (!num(args, "speed", speed) || speed < 0 || speed > kDiveMost)) return reply(fd, 200, json, fail("速度只能是 0 到 " + std::to_string(kDiveMost)));
+    if (dive && method == "POST" && (!num(args, "up", up) || up < 0 || up > 1)) return answer(fail("要说明改下潜还是上浮"));
+    if (dive && method == "POST" && (!num(args, "speed", speed) || speed < 0 || speed > kDiveMost)) return answer(fail("速度只能是 0 到 " + std::to_string(kDiveMost)));
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
     if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
-    reply(fd, 200, json, out);
+    answer(out);
 }
 
 static void serve() {

@@ -415,6 +415,9 @@ try:
     ok("护卫舰上限：查看不改动", ship() == {"ok": True, "limit": 100, "usual": 100} and menu()[0][2] == 100)
     ok("护卫舰上限：改成 5000 再改成 300", ship(5000)["limit"] == 5000 and menu()[0][2] == 5000 and ship(300)["usual"] == 100 and menu()[0][2] == 300)
     for v in ("-1", "100001", "x", ""): ok(f"护卫舰上限：拒绝 {v or '空'}", not ship(v)["ok"] and ship()["limit"] == 300)
+    ok("面板报错进日志：每次操作失败都记", log().count("面板报错 /api/ship：") == 4 and "上限要在 1 到 100,000 之间" in log())
+    seen = log().count("面板报错 /api/rolls："); again = [json.loads(http("/api/rolls")[1]) for _ in range(3)]
+    ok("面板报错进日志：刷新出的同一个报错只记一次", not any(r["ok"] for r in again) and log().count("面板报错 /api/rolls：") == seen + 1, (seen, again[0]))
     ok("护卫舰上限：没有面板标记不能改", http("/api/ship?limit=5", "POST")[0] == 403 and ship()["limit"] == 300)
     ok("护卫舰上限：恢复原样", ship(0)["limit"] == 100 and menu()[0][2] == 100)
     # 放宽摆放判定：模拟游戏照真实的样子判定，看最后预览和放下用的结果
