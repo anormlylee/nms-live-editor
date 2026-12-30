@@ -41,6 +41,7 @@ vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
 vec3 toHsv(vec3 c){ float v=max(c.r,max(c.g,c.b)), d=v-min(c.r,min(c.g,c.b)), h=0.; if(d>1e-6){ if(v==c.r) h=mod((c.g-c.b)/d,6.); else if(v==c.g) h=(c.b-c.r)/d+2.; else h=(c.r-c.g)/d+4.; } return vec3(h/6., v>0.?d/v:0., v); }
 vec3 toRgb(vec3 c){ vec3 k=abs(mod(c.x*6.+vec3(0,4,2),6.)-3.)-1.; return c.z*mix(vec3(1),clamp(k,0.,1.),c.y); }
 // 换色：色相跟着目标色走，饱和度不超过目标，明暗只在中间调上挪
+uniform vec3 mean0,mean1;
 vec3 dye(vec3 c, vec3 mean, vec4 t){ if(t.a<=0.) return c; vec3 h=toHsv(c), a=toHsv(mean), b=toHsv(t.rgb); float k=exp2(-33.219*(h.z-.5)*(h.z-.5))*.4766;
   return clamp(toRgb(vec3(fract(h.x-a.x+b.x), min(h.y,b.y), h.z+k*(b.z-a.z))),0.,1.); }
 vec3 bump(vec3 N, vec2 xy){ vec3 px=dFdx(eye), py=dFdy(eye); vec2 ux=dFdx(uv), uy=dFdy(uv); float d=ux.x*uy.y-uy.x*ux.y; if(abs(d)<1e-12) return N;
@@ -54,8 +55,8 @@ void main(){
   vec3 N=normalize(no)*(gl_FrontFacing?1.:-1.); vec3 col=lin(plain.rgb); vec2 fin=vec2(.6,0.);
   if(mode==0){
     vec4 a=texture(c0,uv), b=texture(c1,uv), c=texture(c2,uv); if(a.a<.5) discard;
-    col=lin(dye(a.rgb, textureLod(c0,vec2(.5),20.).rgb, tint0)); fin=texture(m0,uv).rg; vec2 xy=texture(n0,uv).rg;
-    col=mix(col, lin(dye(b.rgb, textureLod(c1,vec2(.5),20.).rgb, tint1)), b.a); if(gloss1==1) fin=mix(fin,texture(m1,uv).rg,b.a); if(bump1==1) xy=mix(xy,texture(n1,uv).rg,b.a);
+    col=lin(dye(a.rgb, mean0, tint0)); fin=texture(m0,uv).rg; vec2 xy=texture(n0,uv).rg;
+    col=mix(col, lin(dye(b.rgb, mean1, tint1)), b.a); if(gloss1==1) fin=mix(fin,texture(m1,uv).rg,b.a); if(bump1==1) xy=mix(xy,texture(n1,uv).rg,b.a);
     col=mix(col, lin(c.rgb), c.a); if(gloss2==1) fin=mix(fin,texture(m2,uv).rg,c.a); if(bump2==1) xy=mix(xy,texture(n2,uv).rg,c.a);
     N=bump(N,xy);
   }
@@ -79,9 +80,21 @@ export async function show(canvas, seed, look = {}) {
   })
   const maybe = p => texture(p).catch(() => null), side = (p, k) => maybe(p.replace(/\.DDS$/, '.' + k + '.DDS'))
   const d = await design(seed), list = await pieces(d.parts), coat = n => d.coat.find(c => c.layer === n)
+  // 换色要用贴图的平均色：换算成光强、按不透明程度加权。不能取最后一级缩图，四号涂装那一级是纯黑，会把白色算成米黄（已用真机截图核对）
+  const toLight = Array.from({ length: 256 }, (_, i) => (i /= 255) <= .04045 ? i / 12.92 : ((i + .055) / 1.055) ** 2.4)
+  const mean = T => {
+    const W = 512, H = 128, p = gl.createProgram(), fb = gl.createFramebuffer(), t = gl.createTexture(), px = new Uint8Array(W * H * 4), s = [0, 0, 0, 0]
+    for (const [k, code] of [[gl.VERTEX_SHADER, `#version 300 es\nvoid main(){ gl_Position=vec4(vec2(gl_VertexID%2,gl_VertexID/2)*4.-1.,0.,1.); }`], [gl.FRAGMENT_SHADER, `#version 300 es\nprecision highp float; uniform sampler2D c; out vec4 o; void main(){ o=textureLod(c,gl_FragCoord.xy/vec2(${W}.,${H}.),3.); }`]]) { const h = gl.createShader(k); gl.shaderSource(h, code); gl.compileShader(h); gl.attachShader(p, h) }
+    gl.linkProgram(p); gl.useProgram(p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, W, H)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.viewport(0, 0, W, H); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST)
+    gl.bindTexture(gl.TEXTURE_2D, T); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteTexture(t); gl.deleteProgram(p)
+    for (let i = 0; i < px.length; i += 4) { const a = px[i + 3] / 255; for (let k = 0; k < 3; k++) s[k] += toLight[px[i + k]] * a; s[3] += a }
+    return s.slice(0, 3).map(v => { v /= s[3] || 1; return v <= .0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - .055 })
+  }
   const layer = async c => ({ c: await texture(c.file), m: await side(c.file, 'MASKS'), n: await side(c.file, 'NORMAL'), tint: c.colour ? [...c.colour.slice(0, 3), 1] : [0, 0, 0, 0] })
   const [A, B, C] = await Promise.all(['BASE', 'OVERLAY', 'FIXED'].map(n => layer(coat(n))))
   const prog = gl.createProgram(); for (const [t, s] of [[gl.VERTEX_SHADER, V], [gl.FRAGMENT_SHADER, F]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(prog, h) }
+  for (const l of [A, B]) l.mean = l.tint[3] ? mean(l.c) : [0, 0, 0]
   gl.linkProgram(prog); gl.useProgram(prog); const U = n => gl.getUniformLocation(prog, n)
   ;['c0', 'c1', 'c2', 'm0', 'm1', 'm2', 'n0', 'n1', 'n2'].forEach((n, i) => gl.uniform1i(U(n), i))
   const bind = (i, t) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t) }
@@ -107,7 +120,7 @@ export async function show(canvas, seed, look = {}) {
     for (const pass of [false, true]) { if (pass) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false) }
       for (const x of draws) { if (x.blend !== pass) continue
         gl.uniform1i(U('mode'), x.mode); gl.uniform4fv(U('plain'), x.colour); gl.uniform1f(U('gain'), 1)
-        if (x.mode === 0) { [A, B, C].forEach((l, k) => { bind(k, l.c); bind(3 + k, l.m); bind(6 + k, l.n) }); gl.uniform4fv(U('tint0'), A.tint); gl.uniform4fv(U('tint1'), B.tint); for (const [k, l] of [[1, B], [2, C]]) { gl.uniform1i(U('gloss' + k), l.m ? 1 : 0); gl.uniform1i(U('bump' + k), l.n ? 1 : 0) } } else if (x.tex) bind(0, x.tex)
+        if (x.mode === 0) { [A, B, C].forEach((l, k) => { bind(k, l.c); bind(3 + k, l.m); bind(6 + k, l.n) }); gl.uniform4fv(U('tint0'), A.tint); gl.uniform3fv(U('mean0'), A.mean); gl.uniform3fv(U('mean1'), B.mean); gl.uniform4fv(U('tint1'), B.tint); for (const [k, l] of [[1, B], [2, C]]) { gl.uniform1i(U('gloss' + k), l.m ? 1 : 0); gl.uniform1i(U('bump' + k), l.n ? 1 : 0) } } else if (x.tex) bind(0, x.tex)
         gl.bindVertexArray(x.a); gl.drawElements(gl.TRIANGLES, x.n, x.type, 0) }
       gl.disable(gl.BLEND); gl.depthMask(true) }
   }
@@ -115,5 +128,5 @@ export async function show(canvas, seed, look = {}) {
   let at = null; canvas.onpointerdown = e => { at = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId) }; canvas.onpointerup = () => at = null
   canvas.onpointermove = e => { if (!at) return; s.yaw += (e.clientX - at[0]) / 150; s.pitch = Math.max(-1.5, Math.min(1.5, s.pitch + (e.clientY - at[1]) / 150)); at = [e.clientX, e.clientY]; draw() }
   canvas.onwheel = e => { e.preventDefault(); s.zoom = Math.max(.3, Math.min(5, s.zoom * Math.exp(-e.deltaY / 500))); draw() }; addEventListener('resize', draw)
-  return { d, tris, ms: Math.round(performance.now() - t0), draw, s, gl: gl.getError() }
+  return { d, tris, mean: [A.mean, B.mean], ms: Math.round(performance.now() - t0), draw, s, gl: gl.getError() }
 }
