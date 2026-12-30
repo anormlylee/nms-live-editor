@@ -6,6 +6,20 @@ Type Chinese (or any language your Mac's input methods support) into the game's 
 
 > Unofficial tool, not affiliated with Hello Games. Editing saves is at your own risk. Saves are backed up automatically at each launch, but keep your own backup too. Not recommended while playing online multiplayer.
 
+## Screenshots
+
+Taken while connected to the real game. The panel itself is in Chinese. Click an image to enlarge it.
+
+[![Interceptor search](docs/images/wreck.webp)](docs/images/wreck.webp)
+
+**Interceptor search**<br>Crashed Sentinel interceptors listed from near to far. Pick a look from the pictures; the right side shows a rotatable 3D model and the portal glyphs.
+
+| [![Items and technology](docs/images/bag.webp)](docs/images/bag.webp) | [![Filter by part](docs/images/parts.webp)](docs/images/parts.webp) |
+| --- | --- |
+| **Items and technology**<br>Change amounts, lock, remove or replace items. Changes show up in the game immediately. | **Filter by part**<br>Interceptor parts unfold level by level, each with a small picture. |
+| [![Planet search](docs/images/seek.webp)](docs/images/seek.webp) | [![Hotspot search](docs/images/hot.webp)](docs/images/hot.webp) |
+| **Planet search**<br>Search by rings, water, storms, colours and more, with portal glyphs for each result. | **Hotspot search**<br>Filter by type, class and nearby power hotspots, with live directions. |
+
 ## Requirements
 
 - The native macOS version of No Man's Sky on Steam, on Apple silicon (M-series)

@@ -6,6 +6,20 @@
 
 > 非官方工具，与 Hello Games 无关。修改存档有风险，请自行承担；启动时会自动备份存档，但仍建议另做备份。不建议在联机时使用。
 
+## 界面截图
+
+连着真实游戏时拍的，点图可以看大图。
+
+[![找拦截机](docs/images/wreck.webp)](docs/images/wreck.webp)
+
+**找拦截机**<br>由近到远列出坠毁的哨兵拦截机，看图挑样子，右侧是可以转动的立体模型和传送门符文。
+
+| [![物品和技术栏](docs/images/bag.webp)](docs/images/bag.webp) | [![按零件筛选](docs/images/parts.webp)](docs/images/parts.webp) |
+| --- | --- |
+| **物品和技术栏**<br>改数量、锁定、移除、换成别的物品，改动立刻出现在游戏里。 | **按零件筛选**<br>拦截机的外观零件逐层展开，配小图挑选。 |
+| [![找行星](docs/images/seek.webp)](docs/images/seek.webp) | [![找热点](docs/images/hot.webp)](docs/images/hot.webp) |
+| **找行星**<br>按星环、水、风暴、颜色等条件搜索，给出传送门符文。 | **找热点**<br>按种类、等级和附近的能量热点筛选，实时指路。 |
+
 ## 运行要求
 
 - Steam 上的 Mac 原生版《无人深空》，苹果芯片（M 系列）
