@@ -351,6 +351,41 @@ try:
     ok("游戏算法变了就停下并说明", not r["on"] and "对不上" in r["problem"] and not got, r)
     r, got = seek({"biome": "3"}, 5); ok("恢复后能重新找", got and not r["problem"], r)
     call({"stop": 1})
+    # 找拦截机：外观种子照游戏的完整顺序逐个数出来，与模块跳着算的核对
+    def dice(seed):
+        lo, hi = seed & 0xFFFFFFFF, seed >> 32; w = max(1, lo); c = hi ^ lo ^ (lo >> 16 | lo << 16 & 0xFFFFFFFF)
+        while True: t = w * 0x5A76F899 + c; w, c = t & 0xFFFFFFFF, t >> 32; yield w
+    def look(system):
+        r = dice(system); skip = 10 + 50 + ((system & 0xFFFFFFFF) * 7 & 0xFFFFFFFF ^ system >> 40) % 900 + 3 + 84
+        for _ in range(skip): next(r)
+        lo = next(r); hi = next(r); v = (hi << 32 | lo) ^ hi >> 1; q = (1 << 64) - 1
+        v = v * 0x64DD81482CBD31D7 & q; v ^= v >> 33; v = v * 0xE36AA5C613612997 & q; return v ^ v >> 33
+    wcall = lambda q, m="POST": json.loads(http("/api/wreck?" + urllib.parse.urlencode(q), m, {"X-NMS-Live": "1"})[1])
+    def wreck(q, enough=100, wait=20):
+        r = wcall({"start": 1, **q}); end = time.time() + wait; got = r.get("list", [])
+        while r["ok"] and r["on"] and len(got) < enough and time.time() < end: time.sleep(.03); r = wcall({"since": len(got), "id": r["id"]}, "GET"); got += r["list"]
+        return r, got
+    stand(0, 0)
+    bad_at = lambda n: sum(1 << i - 1 for i in range(1, 5) if mix(i << 52 | n << 40 | home, 5) % 4 == 3)
+    all_n = [*range(1, count(home) + 1), *range(0x3E9, 0x3EE)]; starof = lambda n: 4 if n >= 0x3E9 else (n * 7 + (home & 0xFF)) % 4
+    for q in ({}, {"star": "0,2"}, {"star": "4"}):
+        pick = set(map(int, q["star"].split(","))) if q else {0, 1, 2, 3, 4}
+        need = [[f"{n << 40 | home:014X}", 0, f"{look(n << 40 | home):016X}", starof(n), bad_at(n)] for n in all_n if bad_at(n) and starof(n) in pick]
+        r, got = wreck({"from": "10BE02804D0E", **q}, len(need) + 1); wcall({"stop": 1})
+        ok(f"找拦截机：不漏不多，外观种子和腐化行星都对 {q or '不限'}", need and [g for g in got if g[1] == 0] == need and all(g[3] in pick for g in got), (len(need), len(got), r, got[:1], need[:1]))
+    ok("找拦截机：由近到远", [g[1] for g in got] == sorted(g[1] for g in got) and got[-1][1] > 0 and r["from"] == "10BE02804D0E", got[-1:])
+    a = wcall({}, "GET"); time.sleep(.2); b = wcall({}, "GET"); ok("找拦截机：能停止", not b["on"] and a["systems"] == b["systems"], (a["systems"], b["systems"]))
+    n = b["total"]; r = wcall({"more": 1, "id": b["id"], "since": n}); time.sleep(.3); c = wcall({"id": b["id"], "since": n}, "GET"); ok("找拦截机：停了能接着找，编号不变", r["on"] and c["id"] == b["id"] and c["total"] > n and not {g[0] for g in c["list"]} & {g[0] for g in got}, c["total"])
+    c = wcall({"id": b["id"], "since": c["total"]}, "GET"); time.sleep(.5); a = wcall({"id": b["id"], "since": c["total"]}, "GET"); time.sleep(.3); d = wcall({"id": b["id"], "since": c["total"]}, "GET"); ok("找拦截机：面板没取走三百艘就先等，免得找过头", a["on"] and a["total"] == c["total"] + 300 == d["total"], (c["total"], a["total"], d["total"]))
+    call({"start": 1, "biome": "9", "size": "4"}); a = call({}, "GET"); c = wcall({"id": b["id"], "since": d["total"]}, "GET"); time.sleep(.4); b = call({}, "GET"); d = wcall({"id": c["id"], "since": c["total"]}, "GET"); ok("找拦截机和找行星可以同时进行", b["on"] and d["on"] and b["systems"] > a["systems"] and d["systems"] > c["systems"], (a["systems"], b["systems"], c["systems"], d["systems"]))
+    a = rate(); call({"stop": 1}); wcall({"stop": 1}); b = rate(); ok("两样一起找时游戏照常走", a >= b * .5, (a, b))
+    for q, why in (({"star": "5"}, "恒星颜色"), ({"star": "x"}, "恒星颜色"), ({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系")): ok(f"找拦截机：拒绝 {q}", why in wcall({"start": 1, **q}).get("error", ""), wcall({"start": 1, **q}))
+    ok("没有面板标记不能找拦截机", http("/api/wreck?start=1", "POST")[0] == 403)
+    open(T + "/odd", "w").close(); r = wcall({"start": 1}); os.remove(T + "/odd"); ok("外观与游戏里的对不上就不找，并记下差几个", "对不上" in r.get("error", "") and "拦截机外观对不上" in log() and "实际隔 89 个" in log(), (r, log()[-300:]))
+    ok("找拦截机：恢复后能找", wreck({}, 5)[1]); wcall({"stop": 1})
+    os.makedirs(inst + "/web/ships/a", exist_ok=True); open(inst + "/web/ships/a/x.bin", "wb").write(bytes(range(256))); open(inst + "/web/secret.bin", "w").write("x"); open(inst + "/secret.js", "w").write("x")
+    raw = urllib.request.urlopen(f"http://127.0.0.1:{PORT}/ships/a/x.bin?v=1"); ok("飞船模型文件原样送出并允许缓存", raw.read() == bytes(range(256)) and "max-age" in raw.headers["Cache-Control"])
+    for q in ("/ships/../secret.bin", "/ships/%2e%2e/secret.bin", "/ships/../../secret.js", "/ships/a", "/ships/没有.png", "/secret.bin", "/ships//etc/passwd"): ok(f"不给看模型目录以外的文件 {q}", http(urllib.parse.quote(q, safe="/%"))[0] == 404)
     stand(0, 0, -1); ok("附近没有行星时说明原因", "没有行星" in hot("?range=1000").get("error", ""), hot())
     stand(0, 0)
     # 建造互通：真读一遍模拟游戏里的建造表

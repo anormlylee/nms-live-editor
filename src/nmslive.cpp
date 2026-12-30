@@ -1505,17 +1505,23 @@ struct Planet {
 };
 static const int kSeekStep = 100, kSeekMost = 1000, kSeekFar = 128, kSample = 20000;   // 找到多少颗就停：默认、最多；最远找多少个星区；拿多少颗估算条件有多苛刻
 static const float kVoxelLight = 400;                // 一个星区约宽 400 光年
-static struct {
+// 由近到远走遍星系。找行星和找拦截机各走各的，可以同时进行
+struct Walk {
+    uint64_t galaxy = 0;
+    int x = 0, y = 0, z = 0, shell = 0, next = 0, last = -1, purple = 0, purpleEnd = 0;
+    struct Spot { int16_t x, y, z; float far; };
+    std::vector<Spot> ring;
+    size_t at = 0;
+    float light() const { return (at && at <= ring.size() ? ring[at - 1].far : shell) * kVoxelLight; }
+};
+static struct : Walk {
     bool on = false, full = false;
     int id = 0;
     std::string problem, from;
     Wants want[KEYS];
     int titles[6] = {};      // 六种生态的遗迹星球各有几个类型名
-    uint64_t galaxy = 0, systems = 0, planets = 0, polled = 0;
-    int x = 0, y = 0, z = 0, shell = 0, step = 0, limit = 0, next = 0, last = 0, purple = 0, purpleEnd = 0, checks = 0;
-    struct Spot { int16_t x, y, z; float far; };
-    std::vector<Spot> ring;
-    size_t at = 0;
+    uint64_t systems = 0, planets = 0, polled = 0;
+    int step = 0, limit = 0, checks = 0;
     std::vector<Planet> found;
     int sampled = 0, both[KEYS][KEYS] = {};   // 头一批行星逐项统计：同时符合第 i、j 个条件的有几颗，i 等于 j 时就是单看这一个
     bool wants(Key k, int v) const { return want[k].none() || (v >= 0 && v < static_cast<int>(want[k].size()) && want[k][v]); }
@@ -1541,12 +1547,12 @@ static int titleCount(const char *kind) {   // 名字在文字表里从 1 开始
     return n;
 }
 
-// 算一颗行星，不符合条件就尽早放弃。full 为真时全部算完
-static bool study(uint64_t code, char *in, Planet &p, bool full) {
+// 把一颗行星的生成参数填进空白资料，之后各步骤才能接着算
+static void loadPlanet(char *in) {
     static char blank[sizeof gPlanet];
     static bool ready = false;
     if (!ready) S.blank(blank), ready = true;
-    char *d = gPlanet, *g = gMaker;
+    char *d = gPlanet;
     memcpy(d, blank, kPlanetData);
     const uint64_t seed = peek<uint64_t>(in, 0x20);
     const bool seeded = peek<bool>(in, 0x28);
@@ -1558,6 +1564,18 @@ static bool study(uint64_t code, char *in, Planet &p, bool full) {
     peek<int>(d, pStar) = peek<int>(in, 0x48);
     peek<int>(d, pIndex) = peek<int>(in, 0x3C);
     d[pPrime] = in[0x52], d[pRings] = in[0x4D], d[pContinents] = in[0x4C], d[pAbandoned] = in[0x4E], d[pEmpty] = in[0x4F], d[pGas] = in[0x50];
+}
+static int guardOf(char *in, uint64_t code) {   // 哨兵情况，3 是腐化
+    loadPlanet(in);
+    S.seed(gMaker, gPlanet, 0);
+    S.basics(gMaker, gPlanet, peek<int>(in, 0x44), &code, false);
+    return peek<int>(gPlanet, pGuard + 0x18 * 2);
+}
+
+// 算一颗行星，不符合条件就尽早放弃。full 为真时全部算完
+static bool study(uint64_t code, char *in, Planet &p, bool full) {
+    char *d = gPlanet, *g = gMaker;
+    loadPlanet(in);
     auto pass = [&](Key k, int v) { p.v[k] = v; return full || gSeek.wants(k, v); };
     auto paint = [&](Key k, const V4 &c, float scale = 1) { p.rgb[k - SKY] = toRGB(c, scale); return pass(k, family(p.rgb[k - SKY])); };
     p.code = code;
@@ -1617,26 +1635,33 @@ static bool tally(const Planet &p) {
     gSeek.sampled++;
     return all;
 }
-static void studySystem(char *sys, uint64_t system, float light) {
+alignas(16) static char gAttributes[0x1000];
+// 由编号生成星系资料。没成功返回空，并说明原因
+static char *describe(uint64_t system, std::string &problem) {
     static void *data = F.make().ptr;
-    alignas(16) static char attributes[0x1000];
-    if (!data) { gSeek.problem = "没有取到星系资料"; return; }
-    if (gSeek.want[STAR].any()) {   // 先看恒星颜色，不对就不用往下算
-        F.star(attributes + kStarAttributes);
-        S.star(system, attributes + kStarAttributes);
-        if (!gSeek.wants(STAR, peek<int>(attributes, kStarAttributes + kStarColour))) return;
-    }
-    memset(attributes, 0, sizeof attributes);
-    F.voxel(attributes);
-    F.star(attributes + kStarAttributes);
+    if (!data) return problem = "没有取到星系资料", nullptr;
+    memset(gAttributes, 0, sizeof gAttributes);
+    F.voxel(gAttributes);
+    F.star(gAttributes + kStarAttributes);
     const uint64_t code = system | 1ull << 52;
-    F.describe(&code, data, attributes);
-    const int planets = peek<int>(data, kPlanets), star = peek<int>(attributes, kStarAttributes + kStarColour);
-    if (planets < 0 || planets > 8 || star < 0 || star > 4) { gSeek.problem = "星系资料不正常，已停止"; return; }
+    F.describe(&code, data, gAttributes);
+    const int planets = peek<int>(data, kPlanets), star = peek<int>(gAttributes, kStarAttributes + kStarColour);
+    if (planets < 0 || planets > 8 || star < 0 || star > 4) return problem = "星系资料不正常，已停止", nullptr;
+    return static_cast<char *>(data);
+}
+static void studySystem(char *sys, uint64_t system, float light) {
+    if (gSeek.want[STAR].any()) {   // 先看恒星颜色，不对就不用往下算
+        F.star(gAttributes + kStarAttributes);
+        S.star(system, gAttributes + kStarAttributes);
+        if (!gSeek.wants(STAR, peek<int>(gAttributes, kStarAttributes + kStarColour))) return;
+    }
+    char *data = describe(system, gSeek.problem);
+    if (!data) return;
+    const int planets = peek<int>(data, kPlanets), star = peek<int>(gAttributes, kStarAttributes + kStarColour);
     gSeek.systems++;
     for (int i = 0; i < planets && gSeek.problem.empty(); i++) {
         Planet p{};
-        char *in = static_cast<char *>(data) + kInputs + i * kInputSize;
+        char *in = data + kInputs + i * kInputSize;
         const uint64_t me = system | static_cast<uint64_t>(i + 1) << 52;
         p.light = light, p.v[STAR] = star;
         gSeek.planets++;
@@ -1650,8 +1675,7 @@ static void studySystem(char *sys, uint64_t system, float light) {
         if (study(me, in, p, sample) && (!sample || tally(p)) && confirm(sys, in, p)) gSeek.found.push_back(p);
     }
 }
-static void nextShell() {   // 到起点距离取整后相同的星区为一圈，圈内再从近到远
-    auto &s = gSeek;
+static void nextShell(Walk &s) {   // 到起点距离取整后相同的星区为一圈，圈内再从近到远
     s.ring.clear(), s.at = 0;
     const int r = s.shell, inner = r ? r * r - r + 1 : 0, outer = r * r + r;   // 距离在 r 前后半格以内，平方后都是整数
     for (int x = -r; x <= r; x++)
@@ -1666,29 +1690,67 @@ static void nextShell() {   // 到起点距离取整后相同的星区为一圈�
 }
 static uint32_t voxelOf(int x, int y, int z) { return (x & 0xFFF) | (z & 0xFFF) << 12 | static_cast<uint32_t>(y & 0xFF) << 24; }
 static uint64_t micros() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-static const char *seekWait() {   // 需要先歇着的原因
-    return !playing() ? "不在游戏画面里（星图、菜单或加载中），先暂停" : micros() - gSeek.polled > 90000000 ? "面板已关闭" : "";
+static const char *seekWait(uint64_t polled) {   // 需要先歇着的原因
+    return !playing() ? "不在游戏画面里（星图、菜单或加载中），先暂停" : micros() - polled > 90000000 ? "面板已关闭" : "";
 }
+static void walkFrom(Walk &s, uint64_t code) {
+    const uint32_t voxel = static_cast<uint32_t>(code);
+    s.galaxy = code >> 32 & 0xFF;
+    s.x = static_cast<int32_t>(voxel << 20) >> 20, s.z = static_cast<int32_t>(voxel << 8) >> 20, s.y = static_cast<int8_t>(voxel >> 24);
+    nextShell(s);
+}
+// 走一步。遇到星系返回 1 并给出编号和距离；只是换了星区返回 0；走完返回 -1
+static int walkOn(Walk &s, bool plain, bool purple, uint64_t &system, float &light) {
+    if (s.next <= s.last || s.purple < s.purpleEnd) {
+        const int n = s.next <= s.last ? s.next++ : s.purple++;
+        const auto &v = s.ring[s.at - 1];
+        system = static_cast<uint64_t>(n) << 40 | s.galaxy << 32 | voxelOf(v.x, v.y, v.z), light = v.far * kVoxelLight;
+        return 1;
+    }
+    if (s.at < s.ring.size()) {
+        const auto &v = s.ring[s.at++];
+        const uint32_t voxel = voxelOf(v.x, v.y, v.z);
+        s.next = 1, s.last = plain ? lastSystem(s.galaxy, voxel) : 0;
+        if (!purple || !purpleRange(voxel, s.purple, s.purpleEnd)) s.purple = s.purpleEnd = 0;
+        return 0;
+    }
+    if (s.shell >= kSeekFar) return -1;
+    s.shell++, nextShell(s);
+    return 0;
+}
+// 起点：不带 from 就是当前星系，带就是 12 个符文。返回错误说明，空表示没问题
+static std::string seekStart(char *sys, const Args &a, uint64_t &code, std::string &from) {
+    code = H.system(sys);
+    auto runes = a.find("from");
+    if (runes != a.end()) {
+        std::string bad = readRunes(sys, runes->second, code);
+        if (!bad.empty()) return bad;
+    }
+    const uint32_t voxel = static_cast<uint32_t>(code);
+    const int last = lastSystem(code >> 32 & 0xFF, voxel);
+    uint64_t base = code & 0xFFFFFFFFFFull, fixed;
+    if (last < 1 || !F.valid(base | static_cast<uint64_t>(last) << 40 | 1ull << 52, &fixed, true, true) || F.valid(base | static_cast<uint64_t>(last + 1) << 40 | 1ull << 52, &fixed, true, true)) return "起点星区的星系数量对不上，已停止";
+    char b[16];
+    snprintf(b, sizeof b, "%012llX", static_cast<unsigned long long>((code >> 52 & 0xF ? code >> 52 & 0xF : 1) << 44 | (code >> 40 & 0xFFF) << 32 | voxel));
+    from = b;
+    return "";
+}
+static uint64_t seekTime();   // 每帧最多用多少微秒
 static void seekFrame() {   // 每帧执行，最多占用几毫秒
     auto &s = gSeek;
-    if (!s.on || *seekWait()) return;
+    if (!s.on || *seekWait(s.polled)) return;
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
     if (!sys) return;
     memcpy(gMaker, sys + kGenerator, sizeof gMaker);
-    for (uint64_t begin = micros(); s.on && micros() - begin < 6000;) {
-        if (s.next <= s.last || s.purple < s.purpleEnd) {
-            const int n = s.next <= s.last ? s.next++ : s.purple++;
-            const auto &v = s.ring[s.at - 1];
-            studySystem(sys, static_cast<uint64_t>(n) << 40 | s.galaxy << 32 | voxelOf(v.x, v.y, v.z), v.far * kVoxelLight);
-        } else if (s.at < s.ring.size()) {
-            const auto &v = s.ring[s.at++];
-            const uint32_t voxel = voxelOf(v.x, v.y, v.z);
-            Wants plain = s.want[STAR];
-            plain.reset(4);
-            s.next = 1, s.last = s.want[STAR].none() || plain.any() ? lastSystem(s.galaxy, voxel) : 0;
-            if (!s.wants(STAR, 4) || !purpleRange(voxel, s.purple, s.purpleEnd)) s.purple = s.purpleEnd = 0;
-        } else if (s.shell < kSeekFar) s.shell++, nextShell();
-        else s.on = false;
+    Wants usual = s.want[STAR];
+    usual.reset(4);
+    const bool plain = s.want[STAR].none() || usual.any(), purple = s.wants(STAR, 4);
+    for (uint64_t begin = micros(); s.on && micros() - begin < seekTime();) {
+        uint64_t system;
+        float light;
+        const int got = walkOn(s, plain, purple, system, light);
+        if (got > 0) studySystem(sys, system, light);
+        else if (got < 0) s.on = false;
         if (static_cast<int>(s.found.size()) >= s.limit) s.on = false, s.full = true;
         if (!s.problem.empty()) { s.on = false; say("找行星停止：%s", s.problem.c_str()); }
     }
@@ -1701,8 +1763,8 @@ static std::string seekState(const Args &a) {
     size_t from = since != a.end() && id != a.end() && atoi(id->second.c_str()) == s.id ? std::max(0, atoi(since->second.c_str())) : 0;
     char b[256];
     snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"full\":%s,\"systems\":%llu,\"planets\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", s.full ? "true" : "false",
-             static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), (s.at && s.at <= s.ring.size() ? s.ring[s.at - 1].far : s.shell) * kVoxelLight, s.found.size());
-    std::string out = b + quote(s.on ? seekWait() : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"sample\":" + std::to_string(s.sampled) + ",\"fit\":{";
+             static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), s.light(), s.found.size());
+    std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"sample\":" + std::to_string(s.sampled) + ",\"fit\":{";
     std::string clash;
     bool some = false;
     for (int k = 0; k < KEYS; k++) {
@@ -1741,12 +1803,6 @@ static std::string seekSet(const Args &a) {
     }
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
     if (!sys) return fail("还没有进入存档");
-    uint64_t code = H.system(sys);
-    auto runes = a.find("from");
-    if (runes != a.end()) {
-        std::string bad = readRunes(sys, runes->second, code);
-        if (!bad.empty()) return fail(bad);
-    }
     Wants want[KEYS];
     for (int k = 0; k < KEYS; k++) {
         auto one = a.find(kKeys[k]);
@@ -1759,22 +1815,197 @@ static std::string seekSet(const Args &a) {
             c = *end ? end + 1 : end;
         }
     }
-    const uint32_t voxel = static_cast<uint32_t>(code);
-    const int last = lastSystem(code >> 32 & 0xFF, voxel);
-    uint64_t base = code & 0xFFFFFFFFFFull, fixed;
-    if (last < 1 || !F.valid(base | static_cast<uint64_t>(last) << 40 | 1ull << 52, &fixed, true, true) || F.valid(base | static_cast<uint64_t>(last + 1) << 40 | 1ull << 52, &fixed, true, true)) return fail("起点星区的星系数量对不上，已停止");
-    s = {.id = s.id};
+    uint64_t code;
+    std::string from, bad = seekStart(sys, a, code, from);
+    if (!bad.empty()) return fail(bad);
+    const int id = s.id;
+    s = {};
+    s.id = id;
     std::copy(want, want + KEYS, s.want);
     static const char *const kinds[6] = {"RUINEDLUSH", "RUINEDTOX", "RUINEDHOT", "RUINEDRAD", "RUINEDCOLD", "RUINEDDUST"};
     for (int k = 0; k < 6; k++) s.titles[k] = titleCount(kinds[k]);
-    s.id++, s.on = true, s.step = s.limit = step, s.last = -1;
-    s.galaxy = code >> 32 & 0xFF;
-    s.x = static_cast<int32_t>(voxel << 20) >> 20, s.z = static_cast<int32_t>(voxel << 8) >> 20, s.y = static_cast<int8_t>(voxel >> 24);
-    char b[16];
-    snprintf(b, sizeof b, "%012llX", static_cast<unsigned long long>((code >> 52 & 0xF ? code >> 52 & 0xF : 1) << 44 | (code >> 40 & 0xFFF) << 32 | voxel));
-    s.from = b;
-    nextShell();
+    s.id++, s.on = true, s.step = s.limit = step, s.from = from;
+    walkFrom(s, code);
     return seekState(a);
+}
+
+// ---------------------------------------------------------------- 找拦截机：坠毁的哨兵飞船
+// 游戏给每个星系定一个外观种子，这个星系里坠毁的拦截机都长一个样；只有哨兵腐化的行星上才有。
+// 种子出自星系那串随机数：生成小行星时按星系编号从头开始，之后每一步用掉几个是固定的，
+// 只有“行星附近的定位点”一步随行星多少、远近而变，所以这一步交给游戏自己算，其余的直接跳过
+static struct {
+    void (*locators)(void *, void *);
+    void *make, *rocks;                                      // 完整生成、小行星：只用来核对位置，不调用
+} W;
+static std::string gWreckProblem = "还没检查";   // 非空时只停用找拦截机
+static const int kStars = 0x523740, kStarsSize = 0x6D0;      // 星系生成器
+enum { gSpots = 0x500, gSpotCount = 0x504, gStarDice = 0x510, dSeed = 0x2480, dSeeded = 0x2488, dWreck = 0x2490, dWrecked = 0x2498 };
+static const int kDiceBefore = 6 + 4;                        // 空间站、天空
+static const int kDiceAfter = 3 + 2 * (21 + 21);             // 商船间隔；21 艘来往飞船和 21 艘固定飞船，每艘两个
+
+static void checkWreck() {
+    std::string lost;
+    auto get = [&](auto &out, const char *name) {
+        void *p = dlsym(RTLD_DEFAULT, name);
+        if (!p) lost = "游戏里找不到生成星系的函数";
+        out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(p);
+    };
+    get(W.locators, "_ZN23cGcSolarSystemGenerator16GenerateLocatorsERNS_14GenerationDataE");
+    get(W.make, "_ZN23cGcSolarSystemGenerator8GenerateERK7cTkSeedRK28cGcGalaxyAttributesAtAddressRNS_14GenerationDataE");
+    get(W.rocks, "_ZN23cGcSolarSystemGenerator15GenerateInfomapERNS_14GenerationDataE");
+    gWreckProblem = !lost.empty() ? lost : gSeekProblem;
+    if (!gWreckProblem.empty() || getenv("NMS_LIVE_MOCK")) return;
+    auto need = [](const void *fn, int bytes, uint32_t v, const char *what) { if (!contains(fn, bytes / 4, v)) gWreckProblem = std::string("星系资料的位置对不上：") + what; };
+    need(reinterpret_cast<void *>(F.describe), 0xC4, 0x91400000 | (kStars >> 12) << 10 | 8 << 5 | 8, "生成器");
+    need(reinterpret_cast<void *>(F.describe), 0xC4, 0x91000000 | (kStars & 0xFFF) << 10 | 8 << 5, "生成器");
+    need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xB9400000 | gSpotCount / 4 << 10 | 20 << 5 | 1, "定位点");
+    need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xF9000000 | gStarDice / 8 << 10 | 20 << 5 | 8, "随机数");
+    need(W.rocks, 0x44, strWord(9, 0, gStarDice), "随机数的起点");
+    need(W.make, 0x1500, 0xF9000000 | dWreck / 8 << 10 | 9 << 5 | 8, "外观种子");
+}
+
+struct Dice {   // 游戏的随机数
+    uint32_t value, carry;
+    explicit Dice(uint64_t seed) {
+        const uint32_t low = static_cast<uint32_t>(seed), high = static_cast<uint32_t>(seed >> 32);
+        value = std::max(1u, low), carry = high ^ low ^ (low >> 16 | low << 16);
+    }
+    Dice(uint32_t v, uint32_t c) : value(v), carry(c) {}
+    uint32_t next() {
+        const uint64_t t = static_cast<uint64_t>(value) * 0x5A76F899u + carry;
+        carry = t >> 32;
+        return value = static_cast<uint32_t>(t);
+    }
+    Dice &skip(int n) { while (n-- > 0) next(); return *this; }
+    uint64_t seed() {
+        const uint64_t low = next(), high = next();
+        uint64_t v = (high << 32 | low) ^ high >> 1;
+        v = v * 0x64DD81482CBD31D7u, v ^= v >> 33;
+        v = v * 0xE36AA5C613612997u;
+        return v ^ v >> 33;
+    }
+};
+// 要紧接在 describe 之后调用：避让行星的范围是它顺带算在生成器里的，只读不改
+static Dice afterSpots(char *sys, char *data) {
+    alignas(16) static char stars[kStarsSize];
+    static char spots[16];                                   // 定位点列表是自己的，反复使用，不碰游戏那份
+    memcpy(stars, sys + kStars, sizeof stars);
+    memcpy(stars + gSpots, spots, sizeof spots);
+    peek<int>(stars, gSpotCount) = 0;
+    Dice d(peek<uint64_t>(data, dSeed));
+    d.skip(kDiceBefore);
+    peek<uint32_t>(stars, gStarDice) = d.value, peek<uint32_t>(stars, gStarDice + 4) = d.carry;
+    void *job[3] = {nullptr, data, nullptr};
+    W.locators(stars, job);
+    memcpy(spots, stars + gSpots, sizeof spots);
+    return {peek<uint32_t>(stars, gStarDice), peek<uint32_t>(stars, gStarDice + 4)};
+}
+
+struct Wreck { uint64_t system, seed; float light; int star, planets; };   // planets 每一位对应一颗腐化行星
+static const size_t kWreckMost = 50000, kWreckAhead = 300;   // 最多列多少艘；面板没取走的超过多少艘就先等等，免得找过头
+static struct : Walk {
+    bool on = false;
+    int id = 0;
+    std::string problem, from;
+    Wants star;
+    uint64_t systems = 0, polled = 0;
+    size_t taken = 0;
+    std::vector<Wreck> found;
+} gWreck;
+
+static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
+
+// 拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
+static std::string proveWreck(char *sys) {
+    const uint64_t here = H.system(sys) & 0xFFFFFFFFFFFFFull;
+    if (peek<uint8_t>(sys, dSeeded) != 1 || peek<uint8_t>(sys, dWrecked) != 1 || peek<uint64_t>(sys, dSeed) != here) return "读不到当前星系的外观种子，请换个星系再试";
+    std::string problem;
+    char *data = describe(here, problem);
+    if (!data) return problem;
+    const Dice d = afterSpots(sys, data);
+    const uint64_t real = peek<uint64_t>(sys, dWreck);
+    if (Dice(d).skip(kDiceAfter).seed() == real) return "";
+    int off = -1;                                            // 记下差几个，便于排查
+    for (int n = 0; n < 4000 && off < 0; n++) if (Dice(d).skip(n).seed() == real) off = n;
+    say("拦截机外观对不上：星系 %013llX，应为 %016llX，实际隔 %d 个（按 %d 个算的）", static_cast<unsigned long long>(here), static_cast<unsigned long long>(real), off, kDiceAfter);
+    return "算出的外观与游戏里当前星系的对不上，已停止";
+}
+static void wreckFrame() {
+    auto &s = gWreck;
+    if (!s.on || *seekWait(s.polled)) return;
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return;
+    memcpy(gMaker, sys + kGenerator, sizeof gMaker);
+    Wants usual = s.star;
+    usual.reset(4);
+    const bool plain = s.star.none() || usual.any(), purple = s.star.none() || s.star[4];
+    for (uint64_t begin = micros(); s.on && s.found.size() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
+        uint64_t system;
+        float light;
+        const int got = walkOn(s, plain, purple, system, light);
+        if (got < 0) s.on = false;
+        if (got <= 0) continue;
+        char *data = describe(system, s.problem);
+        if (data) {
+            const int star = peek<int>(gAttributes, kStarAttributes + kStarColour), planets = peek<int>(data, kPlanets);
+            s.systems++;
+            int bad = 0;
+            if (s.star.none() || s.star[star])
+                for (int i = 0; i < planets; i++) bad |= (guardOf(data + kInputs + i * kInputSize, system | static_cast<uint64_t>(i + 1) << 52) == 3) << i;
+            if (bad) s.found.push_back({system, afterSpots(sys, data).skip(kDiceAfter).seed(), light, star, bad});
+        }
+        if (s.found.size() >= kWreckMost) s.on = false;
+        if (!s.problem.empty()) { s.on = false; say("找拦截机停止：%s", s.problem.c_str()); }
+    }
+}
+static std::string wreckState(const Args &a) {
+    auto &s = gWreck;
+    s.polled = micros();
+    if (!gWreckProblem.empty()) return fail("与当前游戏版本不兼容，找拦截机已停用：" + gWreckProblem);
+    int since = 0, id = -1;
+    num(a, "since", since), num(a, "id", id);
+    const size_t from = id == s.id ? std::max(0, since) : 0;
+    s.taken = std::min(from, s.found.size());
+    char b[200];
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size());
+    std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
+    for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星腐化
+        const Wreck &w = s.found[i];
+        snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,\"%016llX\",%d,%d]", i > from ? "," : "", static_cast<unsigned long long>(w.system), w.light, static_cast<unsigned long long>(w.seed), w.star, w.planets);
+        out += b;
+    }
+    return out + "]}";
+}
+static std::string wreckSet(const Args &a) {
+    auto &s = gWreck;
+    if (!gWreckProblem.empty()) return fail("与当前游戏版本不兼容，找拦截机已停用：" + gWreckProblem);
+    if (a.count("stop")) { s.on = false; return wreckState(a); }
+    if (!playing()) return fail("还没有进入存档，或者正在加载");
+    if (a.count("more")) {
+        if (!s.id || !s.problem.empty()) return fail("还没有开始找");
+        if (s.found.size() >= kWreckMost) return fail("已经列了五万艘，请换个起点重新找");
+        s.on = true;
+        return wreckState(a);
+    }
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return fail("还没有进入存档");
+    Wants star;
+    auto one = a.find("star");
+    if (one != a.end())
+        for (char c : one->second) {
+            if (c == ',') continue;
+            if (c < '0' || c > '4') return fail("恒星颜色不正确");
+            star.set(c - '0');
+        }
+    uint64_t code;
+    std::string from, bad = seekStart(sys, a, code, from);
+    if (bad.empty()) bad = proveWreck(sys);
+    if (!bad.empty()) return fail(bad);
+    const int id = s.id;
+    s = {};
+    s.id = id + 1, s.on = true, s.from = from, s.star = star;
+    walkFrom(s, code);
+    return wreckState(a);
 }
 
 // ---------------------------------------------------------------- 中文输入
@@ -2633,10 +2864,10 @@ static void sendAll(int fd, const std::string &s) {
     }
 }
 
-static void reply(int fd, int code, const char *type, const std::string &body) {
+static void reply(int fd, int code, const char *type, const std::string &body, bool keep = false) {
     char h[320];
-    snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-             "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, type, body.size());
+    snprintf(h, sizeof h, "HTTP/1.1 %d X\r\nContent-Type: %s; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: %s\r\n"
+             "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", code, type, body.size(), keep ? "max-age=604800" : "no-store");
     sendAll(fd, h + body);
 }
 
@@ -2663,6 +2894,17 @@ static void serveFile(int fd, const char *name, const char *type) {
     std::string b;
     if (!readFile(name, b)) return reply(fd, 404, "text/plain", std::string("缺少文件 ") + name);
     reply(fd, 200, type, b);
+}
+
+// 飞船模型的文件。名字只许字母、数字、横线、下划线、点和斜杠，且不许有两个点连着，跑不出 web 目录
+static void serveStatic(int fd, const std::string &path) {
+    static const char *const kinds[][2] = {{".js", "text/javascript"}, {".html", "text/html"}, {".css", "text/css"}, {".json", "application/json"}, {".png", "image/png"}, {".glsl", "text/plain"}, {".bin", "application/octet-stream"}};
+    const char *type = nullptr;
+    for (auto &k : kinds) if (path.size() > strlen(k[0]) && !path.compare(path.size() - strlen(k[0]), std::string::npos, k[0])) type = k[1];
+    for (char c : path) if (!isalnum(static_cast<unsigned char>(c)) && !strchr("-_./", c)) type = nullptr;
+    std::string b;
+    if (!type || path.find("..") != std::string::npos || !readFile(path.c_str() + 1, b)) return reply(fd, 404, "text/plain", "没有这个文件");
+    reply(fd, 200, type, b, !path.compare(0, 7, "/ships/"));   // 模型不会变，让浏览器留着，缩略图才画得快
 }
 
 // 物品库里的全部编号，顺序与文件一致。每条都以 [" 开头，这两个字符不会出现在别处
@@ -2703,11 +2945,12 @@ static void handle(int fd) {
     const char *json = "application/json";
     if (method == "GET" && path == "/") return serveFile(fd, "index.html", "text/html");
     if (method == "GET" && path == "/items.json") return serveFile(fd, "items.json", json);
+    if (method == "GET" && (path == "/wreck.js" || !path.compare(0, 7, "/ships/"))) return serveStatic(fd, path);
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive";
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive";
     int on = -1;
-    if (!(method == "GET" && (state || fit || rolls || hot || seek || build || ship || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || wreck || build || ship || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || wreck || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     auto answer = [&](const std::string &body) { noteFail(path, method == "POST", body); reply(fd, 200, json, body); };
     if (!gProblem.empty()) return answer(fail("与当前游戏版本不兼容，已停用：" + gProblem));
@@ -2724,7 +2967,7 @@ static void handle(int fd) {
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : wreck ? (method == "GET" ? wreckState(args) : wreckSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     answer(out);
 }
 
@@ -2771,6 +3014,8 @@ static void onFrame() {
         if (!gFarProblem.empty()) say("按符文查星球停用：%s", gFarProblem.c_str());
         checkSeek();
         if (!gSeekProblem.empty()) say("找行星停用：%s", gSeekProblem.c_str());
+        checkWreck();
+        if (!gWreckProblem.empty()) say("找拦截机停用：%s", gWreckProblem.c_str());
         checkBuild();
         if (!gBuildProblem.empty()) say("建造互通停用：%s", gBuildProblem.c_str());
         checkMenu();
@@ -2791,6 +3036,7 @@ static void onFrame() {
     keepLocked();
     riseFrame();
     seekFrame();
+    wreckFrame();
     textFrame();
     chatFrame();
 }

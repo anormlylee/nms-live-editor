@@ -14,7 +14,8 @@ loose = {n for n in names if re.search("UpdatePlacementMode|16SetValidPosition|B
 dive = {n for n in names if re.search("cGcVehicleComponent(23UpdateUnderwaterControl|13UpdateControl|E12GetComponent|E16GetNumComponents)|gGcVehicleGlobals", n)}   # 潜艇升降速度用的，对不上只停用这一项
 menu = {n for n in names if re.search("cGcBuildMenu(7Prepare|19BuildBuildingGroups)|cGcQuickMenu|cGcHUDManager|13GetHUDManager", n)}   # 货船菜单补分类用的，对不上只停用这一项
 ship = {n for n in names if re.search("GetCorvetteComplexityLimit|gGcBuildableShipGlobals", n)}   # 护卫舰部件上限用的，对不上只停用这一项
-build -= loose; names -= text | chat | hot | far | seek | build | loose | dive | menu | ship
+wreck = {n for n in names if re.search("SolarSystemGenerator(16GenerateLocators|8Generate|15GenerateInfomap)", n)}   # 找拦截机用的，对不上只停用这一项
+build -= loose; names -= wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | text | chat | hot | far | seek | build | loose | dive | menu | ship: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -109,6 +110,15 @@ with tempfile.TemporaryDirectory() as t:
         f.seek(sym[next(n for n in dive if "13Update" in n)]); w = array.array("I", f.read(0x1400)); f.close()
         dlost += [k for k, v in (("升降输入", 0xBD168E60), ("水下推力", 0xBD439100)) if v not in w]
     # 找行星：各生成步骤把彩虹、风暴、天空、浪花写在行星资料的哪里，种子和紫色星系编号段的位置；完整算法里抄写生态、大小、恒星、地形编号和水面高度的位置
+    # 找拦截机：随机数在星系生成器的 0x510，定位点列表在 0x500，外观种子在星系资料的 0x2490，星系生成器在星系的 0x523740
+    wrlost = sorted(wreck - sym.keys())
+    if not wrlost:
+        f = open(thin, "rb"); full = lambda part: next(k for k in wreck | far if part in k)
+        for n, size, want in (("31GenerateSystemDataFromDiscovery", 0xC4, [0x91400000 | 0x523 << 10 | 8 << 5 | 8, 0x91000000 | 0x740 << 10 | 8 << 5]),
+                              ("16GenerateLocators", 0xBF8, [0xB9400000 | 0x504 // 4 << 10 | 20 << 5 | 1, 0xF9000000 | 0x510 // 8 << 10 | 20 << 5 | 8]),
+                              ("15GenerateInfomap", 0x44, [0xB9000000 | 0x510 // 4 << 10 | 9]), ("SolarSystemGenerator8Generate", 0x1500, [0xF9000000 | 0x2490 // 8 << 10 | 9 << 5 | 8])):
+            f.seek(sym[full(n)]); w = array.array("I", f.read(size)); wrlost += [f"{n} 的指令 {v:08X}" for v in want if v not in w]
+        f.close()
     slost = sorted(seek - sym.keys())
     if not slost:
         f = open(thin, "rb")
@@ -178,5 +188,6 @@ print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自�
 print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
 print("货船菜单补分类：" + ("兼容" if not mlost else "不兼容，会自动停用这一项：" + "、".join(mlost)))
 print("护卫舰部件上限：" + ("兼容" if not wlost else "不兼容，会自动停用这一项：" + "、".join(wlost)))
+print("找拦截机：" + ("兼容" if not wrlost and not slost and not flost else "不兼容，会自动停用这一项：" + "、".join(wrlost + slost + flost)))
 print("潜艇升降速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
 sys.exit(not good)
