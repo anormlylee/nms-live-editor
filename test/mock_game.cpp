@@ -286,7 +286,7 @@ struct cGcSolarSystemGenerator { struct GenerationData { void *a; cGcSolarSystem
 void cGcSolarSystemGenerator::GenerateInfomap(GenerationData &) { abort(); } void cGcSolarSystemGenerator::Generate(cTkSeed const &, cGcGalaxyAttributesAtAddress const &, GenerationData &) { abort(); }
 static void roll(unsigned &w, unsigned &c, int n) { while (n--) { unsigned long t = (unsigned long)w * 0x5A76F899u + c; w = unsigned(t); c = unsigned(t >> 32); } }
 static void dice(unsigned long s, unsigned &w, unsigned &c) { unsigned lo = unsigned(s), hi = unsigned(s >> 32); w = lo > 1 ? lo : 1; c = hi ^ lo ^ (lo >> 16 | lo << 16); }
-static int spotsOf(unsigned long s) { return 50 + (unsigned(s) * 7u ^ unsigned(s >> 40)) % 900; }
+static int spotsOf(unsigned long s) { return (s >> 40 & 0xFFF) >= 0x3E9 ? 28 : 180 + (unsigned(s) * 7u ^ unsigned(s >> 40)) % 1700; }
 void cGcSolarSystemGenerator::GenerateLocators(GenerationData &g) { unsigned long s = *reinterpret_cast<unsigned long *>(g.d->raw + 0x2480); unsigned w, c, *r = reinterpret_cast<unsigned *>(raw + 0x510); dice(s, w, c); roll(w, c, 10);
     if (raw == kSys + 0x523740 || r[0] != w || r[1] != c || *reinterpret_cast<int *>(raw + 0x504)) abort();
     int all = 4, extra = *reinterpret_cast<int *>(g.d->raw + 0x2548); char *ball = *reinterpret_cast<char **>(raw + 0x6B8); static const float size[] = {195072, 147456, 96768, 23040, 784896};

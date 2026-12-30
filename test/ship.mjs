@@ -1,6 +1,7 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
-import { Bin, HULL, Model, chooser, designer, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { execFileSync } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
+import { Bin, HULL, Model, chooser, designer, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -37,7 +38,7 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   globalThis.postMessage = m => { said.push(m); bell() }; globalThis.fetch = u => net(String(u)[0] === '/' ? process.argv[2] + u : u)
   await import('../web/wreck.js'); const send = data => globalThis.onmessage({ data }), until = async f => { for (const end = Date.now() + 20000; !f() && Date.now() < end;) await new Promise(r => { bell = r; setTimeout(r, 50) }); return f() }
   const row = (_, i) => { const n = BigInt(i + 1); return [(n << 40n | 0x2804D0En).toString(16).toUpperCase().padStart(14, '0'), i, BigInt.asUintN(64, n * 0x9E3779B97F4A7C15n).toString(16).toUpperCase().padStart(16, '0'), i % 5, 1 + i % 8] }, all = Array.from({ length: 3000 }, row)
-  const rule = (turn, r, each) => send({ turn, each, rule: { star: [], hue: [], parts: [], looks: [], ...r } }), result = async turn => { const mine = () => said.filter(m => m.turn === turn && 'matched' in m); await until(() => mine().at(-1)?.busy === false && mine().at(-1).matched <= mine().flatMap(m => m.list).length); return mine().flatMap(m => m.list) }
+  const rule = (turn, r, each) => send({ turn, each, rule: { star: [], main: [], trim: [], parts: [], looks: [], ...r } }), result = async turn => { const mine = () => said.filter(m => m.turn === turn && 'matched' in m); await until(() => mine().at(-1)?.busy === false && mine().at(-1).matched <= mine().flatMap(m => m.list).length); return mine().flatMap(m => m.list) }
   send({ want: Infinity }); send({ start: 7, hits: [] }); await rule(1, { parts: ['_WINGS1H_OTOP'] }); for (let i = 0; i < 3000; i += 1000) await send({ id: 7, add: all.slice(i, i + 1000) }); await until(() => said.filter(m => m.stored).length === 3)
   const need = p => ships.flatMap((s, i) => s.parts.has(p) ? [all[i][0]] : []), code = l => l.map(w => w.code).join()
   let got = await result(1); ok('后台边存边筛，次序和内容都对', got.length > 0 && code(got) === need('_WINGS1H_OTOP').join() && got.every(w => { const o = all[parseInt(w.code.slice(0, 4), 16) - 1]; return o[1] === w.far && o[2] === w.seed && o[3] === w.star && o[4] === w.on && w.parts.includes('_WINGS1H_OTOP') }), got.length)
@@ -51,6 +52,31 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   const nine = [['座舱 2', '_PIT_B', 3], ['三叉', '_LIGHTS_C1', 12], ['上翼反折', '_WINGSO_OFLIP', 4], ['副翼', '_EXTRAWINGS_TOPS4Q', 2], ['腿', '_WINGSU_LEGS', 4], ['竖翼', '_WINGS_V', 3], ['护鼻', '_AFRONT_SNOUT2', 2], ['尖翼', '_AALTSKIRT_A', 2], ['机身 1', '_SKIRT_A', 2], ['光斑 1', '_ENGINEFLAME_1', 7], ['裙板 1', '_ASKIRTING_A6', 8]], real9 = nine.reduce((n, x) => n * x[2], 1)   // 每组几选一，乘起来就是真正的少见程度
   o = await ask(8, [], nine); ok('极少见的估得出大约多少见，也不误报冲突', o.odds === 0 && !o.clash.length && o.guess > real9 / 2.5 && o.guess < real9 * 2.5, JSON.stringify([real9, o]))
   globalThis.fetch = net
+  // 快速找的筛法：面板编、模块（C++）算，拿两万个种子和准确的筛选对，一艘都不许漏，入围比例也要和预计的一样
+  const dir = mkdtempSync(tmpdir() + '/nms-looks-'), tool = dir + '/looks', here = new URL('.', import.meta.url).pathname; execFileSync('clang++', ['-std=c++17', '-O2', '-o', tool, here + 'looks.cpp'])
+  const seeds = Array.from({ length: 20000 }, (_, i) => BigInt.asUintN(64, BigInt(i + 7) * 0x9E3779B97F4A7C15n)), flock = seeds.map(s => { const x = design(s).parts, v = real(x); return [p => v.has(p), p => x.has(p) && !v.has(p)] }), run = (code, list, paint, ...more) => execFileSync(tool, [code || '-', paint || '-', ...more], { input: list.join('\n'), maxBuffer: 1e8 }).toString().trim().split('\n')
+  const every = []; (function walk(L) { for (const g of L) for (const o of g) { if (g.length > 1) every.push(o.id); walk(o.kids) } })(design.tree)
+  const rules = [...every.filter((_, i) => i % 9 === 0).map(id => ({ parts: [id] })), { parts: ['_WINGSU_LEGS', '_WINGS_H'] }, { parts: ['_PIT_B', '_LIGHTS_C1', '_WINGS_V'], looks: [look('_WINGSO_OFLIP')] }, { looks: [look('_LIGHTS_C', '_LIGHTS_C1')] }, { looks: [{ every: true, opts: [{ has: ['_ALTSKIRTING_A', '_AALTSKIRT_A'] }, { has: ['_ENGINE_A'] }] }] }, { looks: [look('_WINGSU_LEGS'), { opts: [{ none: ['_LIGHTS_C'] }] }] }]
+  let lost = 0, off = []; for (const r of rules) {
+    const plan = planner(design, r); if (!plan) { off.push(r); continue }
+    const c = chooser(design.tree, p => !real.seen.has(p), new Set(r.parts || [])), pass = run(plan.code, seeds.map(s => s.toString(16))).map(l => l[0] === '1'), n = pass.filter(Boolean).length, near = plan.rate * seeds.length
+    flock.forEach(([has, bare], i) => { if (!pass[i] && (!r.parts || c(has, bare)) && (r.looks || []).every(({ every: all, opts }) => opts[all ? 'every' : 'some'](o => o.has ? o.has.some(has) : !o.none.some(has)))) lost++ }); if (Math.abs(n - near) > 5 * Math.sqrt(near) + 5) off.push([r, n, near])
+  }
+  ok(`快速找的筛法：${rules.length} 种条件都不漏，入围比例与预计一致`, !lost && !off.length, JSON.stringify([lost, off.slice(0, 3)]))
+  ok('快速找的筛法：互相矛盾的条件直接说没有', planner(design, { looks: [look('_WINGSO_OFLIP'), look('_WINGS1_O')] }).rate === 0); ok('快速找的筛法：没选样子就没有筛法', planner(design, {}) === null && planner(design, { looks: [{ opts: [{ none: ['_WINGS_V'] }] }] }) === null)
+  // 真游戏里找到的几个星系：紫色的、步数特别的 1000 号、普通的，可能的外观种子里都要有真正的那一个
+  const known = [['03E900E9F6D6DE', 'A85AA6CAF930997F'], ['03EA00E9F6D6DE', '50C72EFEC8EFC9F5'], ['03E800E9F6C6DD', 'D5F6B1E3271B32F7'], ['001400E9F6D6DE', '90708DF37A0E7808']], calc = run('1.1.0', known.map(k => k[0]), '', 'x'); ok('由星系编号算出的外观种子里有真正的那一个，紫色的只有它', known.every((k, i) => calc[i].includes(k[1])) && calc[0].trim() === known[0][1] && calc[1].trim() === known[1][1], calc.map(l => l.length).join())
+  // 颜色：两万艘逐一对照，正好相同，不许漏也不许多
+  const { paint } = design, coats = seeds.map(s => hues(design(s).coat)), tone = (t, want, near) => { const p = painter(paint, want), got = run('', seeds.map(s => s.toString(16)), p.code).map(l => l === '1'), n = got.filter(Boolean).length; ok(`颜色筛法：${t}，一艘不差`, coats.every(([m, b], i) => got[i] === ((!want.main || want.main.includes(m)) && (!want.trim || want.trim.includes(b)))) && Math.abs(n - p.rate * seeds.length) <= 5 * Math.sqrt(p.rate * seeds.length), JSON.stringify([n, p.rate * seeds.length])) }
+  ok('颜色：游戏里一共 60 种', paint?.list.length === 60 && new Set(coats.flat()).size === 63, paint?.list.length)
+  tone('主色一种', { main: ['#3d87da'] }); tone('主色三种含亮橙', { main: ['#ec6928', '#64b288', '#ffffff'] }); tone('没有副色', { trim: [''] }); tone('黑色涂装配蓝副色', { main: ['#141414'], trim: ['#3d87da', '#416eb4'] }); tone('副色几种', { trim: paint.list.slice(0, 20) }); tone('主副都选', { main: paint.list.slice(5, 40), trim: paint.list.slice(20, 50) }); tone('不可能的搭配', { main: ['#ec6928'], trim: ['#3d87da'] })
+  // 出种子：面板里的快筛和模块里的逐个相同，配出来的真合条件
+  const nine9 = { parts: nine.map(x => x[1]) }, blue = { main: ['#3d87da'] }, code9 = planner(design, nine9).code, f = forger(planner(design, { parts: ['_PIT_B', '_WINGSU_LEGS'] }).code, painter(paint, blue).code), made = Array.from({ length: 40 }, () => { let g; while (!(g = f(1e5)).seed); return g.seed })
+  ok('出种子：配出来的四十艘都合条件，也各不相同', made.every(s => { const x = design(s), v = real(x.parts); return v.has('_PIT_B') && v.has('_WINGSU_LEGS') && hues(x.coat)[0] === '#3d87da' }) && new Set(made).size === 40)
+  ok('出种子：和模块里的筛法判断相同', run(planner(design, { parts: ['_PIT_B', '_WINGSU_LEGS'] }).code, made.map(s => s.toString(16)), painter(paint, blue).code).every(l => l === '1'))
+  const g9 = forger(code9), t0 = Date.now(); let tries = 0, hit; while (!hit && Date.now() - t0 < 30000) { const g = g9(1e6); tries += g.tries; hit = g.seed } ok(`出种子：一百多万艘才有一艘的也配得出（每秒试 ${Math.round(tries / (Date.now() - t0 + 1) / 100) / 10} 百万个）`, hit && nine.every(x => real(design(hit).parts).has(x[1]) || design(hit).parts.has(x[1])), tries)
+  send({ forge: { id: 5, rule: { ...blue, parts: ['_PIT_B'] }, code: planner(design, { parts: ['_PIT_B'] }).code, paint: painter(paint, blue).code, most: 1e8 } }); await until(() => said.some(m => m.forged === 5)); const gem = said.find(m => m.forged === 5).ship; ok('后台能配一艘出来', gem?.main === '#3d87da' && gem.parts.includes('_PIT_B') && hues(design(BigInt('0x' + gem.seed)).coat)[0] === '#3d87da', JSON.stringify(gem))
+  rmSync(dir, { recursive: true })
 }
 const read = async p => new Bin(await get(p)), model = async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) }
 const take = await read('MODELS/COMMON/SPACECRAFT/SENTINELSHIP/ANIMS/SENTINELTAKEOFF.ANIM.MBIN'), first = pose(take, 0), last = pose(take, -1)

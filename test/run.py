@@ -1,5 +1,5 @@
 """离线测试：用模拟游戏走通 启动程序 -> 模块 -> 网页接口。不接触真实游戏和真实存档。"""
-import concurrent.futures, json, math, os, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, json, math, os, re, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="nms-live-test-")
@@ -400,7 +400,7 @@ try:
         lo, hi = seed & 0xFFFFFFFF, seed >> 32; w = max(1, lo); c = hi ^ lo ^ (lo >> 16 | lo << 16 & 0xFFFFFFFF)
         while True: t = w * 0x5A76F899 + c; w, c = t & 0xFFFFFFFF, t >> 32; yield w
     def look(system):
-        r = dice(system); skip = 10 + 50 + ((system & 0xFFFFFFFF) * 7 & 0xFFFFFFFF ^ system >> 40) % 900 + 3 + 84
+        r = dice(system); skip = 10 + (28 if (system >> 40 & 0xFFF) >= 0x3E9 else 180 + ((system & 0xFFFFFFFF) * 7 & 0xFFFFFFFF ^ system >> 40) % 1700) + 3 + 84
         for _ in range(skip): next(r)
         lo = next(r); hi = next(r); v = (hi << 32 | lo) ^ hi >> 1; q = (1 << 64) - 1
         v = v * 0x64DD81482CBD31D7 & q; v ^= v >> 33; v = v * 0xE36AA5C613612997 & q; return v ^ v >> 33
@@ -437,6 +437,23 @@ try:
     call({"start": 1, "biome": "9", "size": "4"}); a = call({}, "GET"); c = wcall({"id": b["id"], "since": d["total"]}, "GET"); time.sleep(.4); b = call({}, "GET"); d = wcall({"id": c["id"], "since": c["total"]}, "GET"); ok("找拦截机和找行星可以同时进行", b["on"] and d["on"] and b["systems"] > a["systems"] and d["systems"] > c["systems"], (a["systems"], b["systems"], c["systems"], d["systems"]))
     a = rate(); call({"stop": 1}); wcall({"stop": 1}); b = rate(); ok("两样一起找时游戏照常走", a >= b * .5, (a, b))
     for q, why in (({"star": "5"}, "恒星颜色"), ({"star": "x"}, "恒星颜色"), ({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系")): ok(f"找拦截机：拒绝 {q}", why in wcall({"start": 1, **q}).get("error", ""), wcall({"start": 1, **q}))
+    # 快速找：先用公式算外观再让游戏核对。结果应当正好是逐个找到的里面合条件的那些，次序也一样
+    rolls_of = lambda seed: (lambda r: (next(r) * 4 >> 32, next(r) * 16 >> 32))(dice(int(seed, 16)))
+    RULE = "2.4.-1.0.-1.-1.16." + ".".join(["0", "0"] + ["-1"] * 14); fit = lambda g: rolls_of(g[2])[0] == 1 and rolls_of(g[2])[1] < 2
+    r, slow = wreck({"from": "10BE02804D0E"}, 9000, 40); wcall({"stop": 1}); far = slow[-1][1]
+    for star in ({}, {"star": "4"}, {"star": "1,2"}):
+        want = [g for g in slow if g[1] < far and fit(g) and (not star or str(g[3]) in star["star"].split(","))]
+        r, fast = wreck({"from": "10BE02804D0E", "quick": RULE, **star}, len(want) + 20, 40); wcall({"stop": 1}); got = [g for g in fast if g[1] < far]
+        ok(f"快速找：不漏不多，次序和逐个找一样 {star or '不限'}", len(want) > (3 if star.get("star") == "4" else 10) and got == want and r["quick"] and r["zones"] > 0, (len(want), len(got), len(fast), r["systems"], r["zones"]))
+    r, fast = wreck({"from": "10BE02804D0E", "quick": RULE}, 60, 40); wcall({"stop": 1}); a = wcall({"id": r["id"], "since": len(fast)}, "GET"); time.sleep(.3); b = wcall({"id": r["id"], "since": len(fast)}, "GET"); ok("快速找：能停止", not b["on"] and a["total"] == b["total"] and a["zones"] == b["zones"], (a["zones"], b["zones"]))
+    fast += b["list"]; c = wcall({"more": 1, "id": r["id"], "since": len(fast)}); time.sleep(1.5); c = wcall({"id": r["id"], "since": len(fast)}, "GET"); wcall({"stop": 1}); ok("快速找：停了能接着找，不重复", c["on"] and len(c["list"]) > 5 and not {g[0] for g in c["list"]} & {g[0] for g in fast}, len(c["list"]))
+    r2, two = wreck({"from": b["from"], "galaxy": b["galaxy"], "mark": b["mark"], "quick": RULE}, 30); wcall({"stop": 1}); a = {g[0] for g in fast}; seq = [g for g in two if g[0] not in a]; n = min(len(seq), len(c["list"]))
+    ok("快速找：重启后能接着上次的进度，不漏", r2["resumed"] and r2["zones"] >= b["zones"] and n > 5 and seq[:n] == c["list"][:n], (len(seq), len(c["list"]), b["mark"]))
+    r, got = wreck({"from": "10BE02804D0E", "star": "4", "quick": "1.2.-1.-1"}, 1, 2); a = rate(); wcall({"stop": 1}); b = rate(); ok("快速找：一艘都不合时不停地往外找，不拖慢游戏", not got and r["zones"] > 20000 and a >= b * .5, (r["zones"], a, b))
+    ids = ".".join(map(str, range(64))); paint = f"100.{ids}." + ".".join(["0.0"] * 2 + ["f" * 16 + "." + "f" * 16] + ["0.0"]); coat = lambda g: (lambda r: [next(r) for _ in range(4)][3] * 4 >> 32)(dice(int(g[2], 16)))
+    want = [g for g in slow if g[1] < far and fit(g) and coat(g) == 2]; r, fast = wreck({"from": "10BE02804D0E", "quick": RULE, "paint": paint}, len(want) + 5, 40); wcall({"stop": 1}); got = [g for g in fast if g[1] < far]; ok("快速找：颜色也能先筛，不漏不多", len(want) > 5 and got == want, (len(want), len(got)))
+    for q in ("x", "100", f"100.{ids}", f"100.{ids}.1", f"2000.{ids}.1.1", f"100.{ids}.g.1"): ok(f"快速找：拒绝读不懂的颜色 {q[:6]}…{q[-4:]}", "读不懂" in wcall({"start": 1, "paint": q}).get("error", ""), q[-20:])
+    for q in ("", "x", "1.4.0", "0", "1.0", "1.1.0.5", "1.1.-3", "99999999999.1", "1." * 5000 + "1"): ok(f"快速找：拒绝读不懂的条件 {q[:12]}", "读不懂" in wcall({"start": 1, "quick": q}).get("error", ""), q[:20])
     ok("没有面板标记不能找拦截机", http("/api/wreck?start=1", "POST")[0] == 403)
     open(T + "/odd", "w").close(); r = wcall({"start": 1}); os.remove(T + "/odd"); ok("外观与游戏里的对不上就不找，并记下差几个", "对不上" in r.get("error", "") and "拦截机外观对不上" in log() and "实际隔 89 个" in log(), (r, log()[-300:]))
     ok("找拦截机：恢复后能找", wreck({}, 5)[1]); wcall({"stop": 1})
@@ -562,6 +579,7 @@ try:
     ok("外部域名访问被拒", http("/api/state", headers={"Host": "evil.example"})[0] == 403)
     ok("面板与物品库可访问", http("/")[0] == 200 and len(json.loads(http("/items.json")[1])) > 5000)
     ok("不能读取其他文件", http("/../log")[0] == 404)
+    page = http("/")[1]; names = re.findall(r"^(?:async )?function (\w+)|^(?:let|const|class) (\w+)", page, re.M); names = [a or b for a, b in names]; twice = {n for n in names if names.count(n) > 1}; ok("页面里没有重名的函数（后面的会悄悄盖掉前面的）", len(names) > 80 and not twice, twice)
     ok("游戏仍在运行", p.poll() is None)
     if keep:
         print(f"模拟面板 http://127.0.0.1:{PORT} 进程 {p.pid}", flush=True); p.wait()

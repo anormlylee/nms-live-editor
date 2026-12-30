@@ -1,30 +1,14 @@
 // 在后台算拦截机的外观、存下找到的每一艘、按条件筛。页面只收合条件的那几艘，所以找几百万艘也不会卡
+// forge 按条件配一艘出来看（页面另开几个这个程序专门配，和找船的互不耽误）
 // 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件，each 把它拆成一条条；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
 // 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘，clash 是哪两条要求互相矛盾，guess 估计每多少艘有一艘；lost 读不到游戏文件的原因；beat 该取下一批了
-import { chooser, designer, solid } from './nms.js'
+import { chooser, designer, forger, hues, solid } from './nms.js'
+export { hues }
 const ready = Promise.all([designer(), solid()])
-// 看上去是什么颜色由盖在外面的涂装定：一号是橙的，三号是黑的，二号透出底色，四号有自己的颜色。对照六十多张实际画出的图核对过
-export function hues(coat) {
-  const rgb = l => l?.colour?.slice(0, 3).map(v => Math.round(v * 255)) || null, base = rgb(coat.find(l => l.layer === 'BASE')), over = coat.find(l => l.layer === 'OVERLAY')
-  switch (/OVERLAY\.(\d)/i.exec(over?.file)?.[1]) {
-    case '1': return [[236, 105, 40], null]
-    case '3': return [[20, 20, 20], base]
-    case '4': return [rgb(over) || base, base]
-    default: return [base, null]
-  }
-}
-export function hueOf(c){   // 主色归到哪个色系
-  if (!c) return''
-  const[r,g,b]=c.map(v=>v/255),v=Math.max(r,g,b),d=v-Math.min(r,g,b),q=v?d/v:0
-  if(v<.2)return'黑'
-  if(q<.17)return v>.8?'白':'灰'
-  const h=(v===r?(g-b)/d+6:v===g?(b-r)/d+2:(r-g)/d+4)*60%360
-  return h>20&&h<62&&q<.45&&v>.8?'米':h<16||h>=340?'红':h<44?'橙':h<72?'黄':h<165?'绿':h<200?'青':h<232?'蓝':h<340?'紫':'红'
-}
-const TINTS = ['', '白', '灰', '黑', '米', '红', '橙', '黄', '绿', '青', '蓝', '紫']
+const TINTS = [''], tintAt = c => { const i = TINTS.indexOf(c); return i < 0 ? TINTS.push(c) - 1 : i }   // 出现过的颜色，存的时候只记是第几个
 let design = null, real = null, plain = false   // plain：读不到游戏文件，只能列位置
 const loading = ready.then(([d, r]) => { design = d; real = r }, e => { plain = true; postMessage({ lost: e.message }) })
-function look(seed) { const d = design(seed), r = real(d.parts), [main, trim] = hues(d.coat); return { parts: [...r], bare: [...d.parts].filter(p => !r.has(p)), hue: hueOf(main), trim: hueOf(trim) } }
+function look(seed) { const d = design(seed), r = real(d.parts), [main, trim] = hues(d.coat); return { parts: [...r], bare: [...d.parts].filter(p => !r.has(p)), main, trim } }
 
 // 每艘存成几个定长的数，按六万多艘一块。样子最多记两百万艘（约 160 兆），再后面的要重新筛时现算
 const BLOCK = 65536, WIDE = 10, LOOKS = 2000000, names = new Map
@@ -38,21 +22,22 @@ function put([code, far, seed, star, on]) {
   b.code[at] = BigInt('0x' + code); b.seed[at] = BigInt('0x' + seed); b.far[at] = far; b.star[at] = star; b.on[at] = on
   if (!b.parts) return
   const l = look(b.seed[at]), mark = (row, list) => { for (const p of list) { const k = bitOf(p); if (k < WIDE * 32) row[at * WIDE + (k >> 5)] |= 1 << (k & 31) } }
-  mark(b.parts, l.parts); mark(b.bare, l.bare); b.hue[at] = TINTS.indexOf(l.hue); b.trim[at] = TINTS.indexOf(l.trim)
+  mark(b.parts, l.parts); mark(b.bare, l.bare); b.hue[at] = tintAt(l.main); b.trim[at] = tintAt(l.trim)
 }
 function ship(n) {   // 还原成页面用的样子
   const b = blocks[n / BLOCK | 0], at = n % BLOCK, w = { code: b.code[at].toString(16).toUpperCase().padStart(14, '0'), far: b.far[at], seed: b.seed[at].toString(16).toUpperCase().padStart(16, '0'), star: b.star[at], on: b.on[at] }
   return plain ? { ...w, parts: null } : { ...w, ...look(b.seed[at]) }
 }
-// 一艘船合不合条件。rule：star 恒星颜色，hue 主色，parts 点选的零件，looks 常用样子（every 要全有；has 有其中一个零件，none 一个都没有）
-const passes = (hue, has, bare, r = rule, t = test) => (!r.hue.length || r.hue.includes(hue)) && (!r.parts.length || t(has, bare)) && r.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
+// 一艘船合不合条件。rule：star 恒星颜色，main 主色、trim 副色（色号，空的是没有副色），parts 点选的零件，looks 常用样子（every 要全有；has 有其中一个零件，none 一个都没有）
+const none = { main: [], trim: [], parts: [], looks: [] }
+const passes = (main, trim, has, bare, r = rule, t = test) => (!r.main.length || r.main.includes(main)) && (!r.trim.length || r.trim.includes(trim)) && (!r.parts.length || t(has, bare)) && r.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
 function fits(n) {
   const b = blocks[n / BLOCK | 0], at = n % BLOCK
   if (rule.star.length && !rule.star.includes(b.star[at])) return false
-  if (plain || !(rule.hue.length || rule.parts.length || rule.looks.length)) return true
-  if (!b.parts) { const l = look(b.seed[at]); return passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p)) }
+  if (plain || !(rule.main.length || rule.trim.length || rule.parts.length || rule.looks.length)) return true
+  if (!b.parts) { const l = look(b.seed[at]); return meets(l, rule, test) }
   const bit = row => p => { const k = names.get(p); return k !== undefined && (row[at * WIDE + (k >> 5)] >>> (k & 31) & 1) === 1 }
-  return passes(TINTS[b.hue[at]], bit(b.parts), bit(b.bare))
+  return passes(TINTS[b.hue[at]], TINTS[b.trim[at]], bit(b.parts), bit(b.bare))
 }
 function tell() {
   const from = sent, list = []; while (sent < hits.length && sent < want) list.push(ship(hits[sent++]))
@@ -64,17 +49,17 @@ function pump() {   // 筛一小会儿就让一让，免得耽误取下一批
   tell(); if (scan < count) again()
 }
 function again() { if (!pumping) { pumping = true; setTimeout(pump) } }
-const compile = parts => design && chooser(design.tree, p => !real.seen.has(p), new Set(parts)), meets = (l, r, t) => passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p), r, t)
+const compile = parts => design && chooser(design.tree, p => !real.seen.has(p), new Set(parts)), meets = (l, r, t) => passes(l.main, l.trim, p => l.parts.includes(p), p => l.bare.includes(p), r, t)
 // 样品里一艘都没有时，看是不是有两条要求从不同时出现。按各自的多少本该碰上十艘以上却一艘没有，才算矛盾，免得把少见说成矛盾
 function clashes() {
-  const own = each.map(e => { const r = { hue: [], parts: [], looks: [], ...e }, t = compile(r.parts); return sample.map(l => meets(l, r, t)) }), many = own.map(o => o.filter(Boolean).length), out = []
+  const own = each.map(e => { const r = { ...none, ...e }, t = compile(r.parts); return sample.map(l => meets(l, r, t)) }), many = own.map(o => o.filter(Boolean).length), out = []
   for (let i = 0; i < own.length; i++) for (let j = i + 1; j < own.length; j++) if (many[i] * many[j] >= 10 * sample.length && !own[i].some((v, k) => v && own[j][k])) out.push([each[i].name, each[j].name])
   return out
 }
 // 样品里一艘都没有又不矛盾时，估算有多少见：从常见的要求开始逐条相乘。有的零件只长在另一样下面（副翼长在反折的上翼上），
 // 所以每条的机会要在它依附的那样里量，否则会重复计算；hard 是最挑的三条，被别的要求带着必有的不算，去掉它也不会更容易
 function guess() {
-  const asks = each.map(e => { const r = { hue: [], parts: [], looks: [], ...e }, t = compile(r.parts); return { name: e.name, ok: new Set(sample.filter(l => meets(l, r, t))) } }).sort((a, b) => b.ok.size - a.ok.size)
+  const asks = each.map(e => { const r = { ...none, ...e }, t = compile(r.parts); return { name: e.name, ok: new Set(sample.filter(l => meets(l, r, t))) } }).sort((a, b) => b.ok.size - a.ok.size)
   const both = (a, b) => { let n = 0; for (const l of b.ok) if (a.ok.has(l)) n++; return n }
   let all = 1; const hard = []
   asks.forEach((a, i) => {
@@ -85,10 +70,25 @@ function guess() {
   return { guess: 1 / all, hard: hard.sort((a, b) => b[1] - a[1]).slice(0, 3) }
 }
 const odds = () => { if (!rule || !sample.length) return; const n = sample.filter(l => meets(l, rule, test)).length; postMessage({ turn, odds: n, of: sample.length, clash: n ? [] : clashes(), ...n ? {} : guess() }) }
+// 随便试种子，直到配出一艘合条件的。快筛由 forger 做，每秒几百万个，碰上了再准确地判断一遍
+let forging = 0
+function forge({ id, rule, code, paint, most }) {
+  const mine = ++forging, next = forger(code, paint), t = compile(rule.parts); let tries = 0
+  ;(function go() {
+    if (mine !== forging) return
+    for (const end = performance.now() + 60; performance.now() < end;) {
+      const got = next(20000); tries += got.tries; if (!got.seed) continue
+      const l = look(got.seed); if (meets(l, { ...none, ...rule }, t)) return postMessage({ forged: id, tries, ship: { seed: got.seed.toString(16).toUpperCase().padStart(16, '0'), ...l } })
+    }
+    if (tries >= most) return postMessage({ forged: id, tries }); setTimeout(go)
+  })()
+}
 // 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会
 globalThis.onmessage = async ({ data }) => {
   if ('beat' in data) { clearInterval(beat); beat = data.beat ? setInterval(() => postMessage({ beat: true }), 300) : 0; return }
   await loading                                              // 等着的消息按先后继续，次序不会乱
+  if (data.forge) { if (design) forge(data.forge); return }
+  if ('unforge' in data) { forging++; return }
   if ('want' in data) { want = data.want; if (rule) tell() }
   if (data.rule) { rule = data.rule; turn = data.turn; each = data.each || []; test = compile(rule.parts); hits = []; scan = sent = 0; odds(); again() }
   if ('start' in data) { id = data.start; count = scan = sent = 0; blocks = []; hits = []; olds = null; const old = data.hits || []; old.forEach(put); olds = old.length ? new Set(old.map(w => w[0])) : null; again() }

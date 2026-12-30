@@ -1,5 +1,5 @@
 // 画拦截机：零件、涂装、颜色、模型、贴图全部在用的时候从游戏安装目录里取。缩略图、零件小图、立体查看共用一块显卡画布，模型和贴图只加载一次
-import { Bin, HULL, Model, designer, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
+import { Bin, HULL, Model, designer, hueOf, painter, planner, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
 // 记住算过的结果；失败的不记，下次再试
 const memo = f => { const m = new Map; return k => { if (!m.has(k)) { const v = f(k); m.set(k, v); v?.catch?.(() => m.delete(k)) } return m.get(k) } }
 const bin = memo(async p => new Bin(await get(p)))
@@ -9,8 +9,9 @@ const flight = memo(async () => pose(await bin('MODELS/COMMON/SPACECRAFT/SENTINE
 const plans = memo(() => designer()), solids = memo(() => solid()), design = memo(async seed => (await plans())(BigInt('0x' + seed)))
 
 export const ready = () => plans()   // 能读到游戏文件就算备好了
-// 整棵零件树；empty 说明哪些选项是空的
-export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id) } }
+// tints 是所有颜色和各自的色系；plan 把条件编成筛法。整棵零件树；empty 说明哪些选项是空的
+export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id), tints: (d.paint?.list || []).map(c => [c, hueOf(c)]), plan: rule => ({ look: planner(d, rule), paint: painter(d.paint, rule) }) } }
+export { hueOf }
 
 // 选中的零件对应哪些网格。only 给了就只留这些零件上的
 async function pieces(parts, flying, only) {

@@ -61,6 +61,12 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .dot{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #fff4;vertical-align:-1px;margin-right:6px}
 #seekBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#seekBar p{margin:0;max-width:none}
 #seekList{display:flex;flex-direction:column;gap:4px;margin-top:10px}.world{display:flex;flex-wrap:wrap;gap:2px 14px;text-align:left;background:var(--pane)}.world b{font-weight:600}.world .mini{margin-left:auto}.world small{flex-basis:100%;color:var(--dim)}.world[aria-pressed=true]{border-color:var(--hot)}
+#lookBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#lookBar #wreckOdds .chips{max-height:104px;overflow:auto}#lookBar p{margin:6px 0 0;max-width:none}
+.steps{display:flex;gap:8px;margin:4px 0 14px}.steps button{display:flex;align-items:center;gap:8px;padding:8px 16px}.steps b{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--line);font-size:13px}.steps button[aria-pressed=true]{border-color:var(--hot);color:var(--hot)}.steps button[aria-pressed=true] b{background:var(--hot);color:#1b1407}
+.tints{display:flex;flex-wrap:wrap;gap:12px;width:100%}.tint{position:relative;flex:1 1 260px;max-width:420px}.tint>small{display:block;color:var(--dim);margin-top:4px}.tint .open{width:100%;display:flex;align-items:center;gap:8px;text-align:left;padding:9px 12px}.tint .open span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tint .open .dot{margin:0;width:18px;height:18px;flex:none}.dot.bare{background:repeating-linear-gradient(45deg,#fff3 0 2px,transparent 2px 5px)}
+.tint .pane{position:absolute;z-index:5;top:46px;left:0;width:max(100%,400px);max-width:calc(100vw - 40px);background:var(--pane);border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 12px 32px #000a}.tint .pane[hidden]{display:none}.tint.trim .pane{left:auto;right:0}.fam,.fam .row{display:flex;gap:6px}.fam .row,.fam:first-child{flex-wrap:wrap}.fam .name{flex:none;align-self:flex-start}.fam .name{width:34px;padding:4px 0;font-size:13px}.fam .wide{padding:6px 10px;font-size:13px}
+.fam .sw{flex:none;width:28px;height:28px;padding:0;border-radius:6px;border:1px solid #fff3}.fam .sw[aria-pressed=true]{outline:3px solid var(--hot);outline-offset:1px}.fam .wide[aria-pressed=true]{border-color:var(--hot);color:var(--hot)}.pane .line span{flex:1;font-size:13px;color:var(--dim)}
+#side .line{display:flex;flex-wrap:wrap;gap:8px}.seed{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.seed code{font-size:15px;user-select:all}
 #wreckBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#wreckBar p{margin:0;max-width:none}#wreckBar .line label{gap:6px;color:var(--dim);font-size:13px}
 #wreckList{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-top:10px}.ship{padding:0;overflow:hidden;background:var(--pane);text-align:left}.ship .shot{display:grid;overflow:hidden;place-items:center;aspect-ratio:4/3;background:radial-gradient(ellipse at 50% 44%,#252d46,#12172c);color:var(--dim);font-size:12px}.ship img{width:100%;aspect-ratio:4/3;object-fit:cover}.ship small{display:block;padding:6px 9px;color:var(--dim)}.ship[aria-pressed=true]{outline:2px solid var(--hot)}
 .chips button.pic{padding:4px 6px;width:86px;font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}.pic img{width:60px;height:60px;object-fit:contain}.chips button.pic[aria-pressed=true]{background:#3a2f1a;color:var(--hot);font-weight:400}
@@ -537,7 +543,7 @@ function drawWorld(){
     el('dl',{className:'facts'},...facts.flatMap(([t,...v])=>[el('dt',{textContent:t}),el('dd',{},...v)])))
 }
 // 找拦截机：模块由近到远列出有腐化哨兵的星系和那里的外观种子；长什么样、筛选、画缩略图都在网页里做
-const HUES=[['白','#eef3fa'],['灰','#8b8f98'],['黑','#17191d'],['米','#f0dcb4'],['红','#d9534f'],['橙','#ee7d2b'],['黄','#f3d63a'],['绿','#5fae6e'],['青','#5fb3b8'],['蓝','#4178c8'],['紫','#8a7fc4']]
+const FAMILY=['白','灰','黑','米','红','橙','黄','绿','青','蓝','紫'],TINT_ORANGE='#ec6928',TINT_BLACK='#141414'   // 两种固定涂装的颜色
 // [键, 名称, [[选项名, 零件名（有其中一个就算）]…], 只在选了哪种机翼或没选机翼时出现]。零件名为空数组表示这一类零件一个都没有
 const WINGS=['_WINGS_V','_WINGS_H','_WINGS_B']
 const LOOK=[
@@ -579,7 +585,7 @@ part('ENGINEFLAME_1 ENGINEFLAME_1B','机身光斑',...many('光斑',7));part('AS
 part('SKIRTWINGS_NULL','机身两侧','没有','有裙板或尖翼');part('ENGINE_NULL2','尾部大引擎','没有','有大引擎');part('BODYA_NULL','引擎外罩','没有','有外罩')
 const partName=(group,o)=>PART[group[0].id]?.[1][group.indexOf(o)]||`第 ${group.indexOf(o)+1} 种`
 let partTree=null,partEmpty=null
-let hunt={away:false,from:'',enough:50,star:[],hue:[],deep:false,parts:[]},wreck=null,wrecks=[],wreckSeen=0,wreckMatched=0,wreckSifting=false,wreckTurn=0,wreckOdds=null,wreckPage=300,wreckLast=null,wreckSaved=0,wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null
+let hunt={away:false,from:'',enough:50,star:[],main:[],trim:[],deep:false,parts:[],step:'look',slow:false},wreck=null,wrecks=[],wreckSeen=0,wreckMatched=0,wreckSifting=false,wreckTurn=0,wreckOdds=null,wreckPage=300,wreckLast=null,wreckSaved=0,wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null,tints=[],planOf=null,wreckCode=''
 try{hunt={...hunt,...JSON.parse(localStorage.wreck||'{}')};wreckLast=JSON.parse(localStorage.wreckLast||'null')}catch{}
 for(const[key,,opts]of LOOK)for(const[from,to]of[['tall','low'],['flat','flatTop'],['flat','flatLow']])if(key===to){   // 以前上下层混在一类里，把选过的挪到各自的类
   const mine=(hunt[from]||[]).filter(t=>opts.some(o=>o[0]===t));if(mine.length){hunt[to]=[...hunt[to]||[],...mine];hunt[from]=hunt[from].filter(t=>!mine.includes(t))}}
@@ -588,13 +594,20 @@ const saveHunt=()=>{try{localStorage.wreck=JSON.stringify(hunt)}catch{}}
 const has=(w,names)=>names.some(n=>w.parts.includes(n))
 const shows=([,,,need])=>!need||!hunt.wing?.length||hunt.wing.includes(need)
 // 筛选在后台做（wreck.js）：把条件整理好交过去，它只回合条件的船。换了条件也是它重新筛已经找到的
-function sift(){
+const tintName=c=>c===''?'没有副色':c===TINT_ORANGE?'亮橙涂装':c===TINT_BLACK?'黑色涂装':`${tints.find(t=>t[0]===c)?.[1]||''} ${c}`
+function wreckRule(){
   const rows=LOOK.filter(row=>shows(row)&&row[2].some(o=>hunt[row[0]]?.includes(o[0]))),looks=rows.map(([key,,opts,,every])=>({every:!!every,opts:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?{has:o[1]}:{none:opts.flatMap(v=>v[1])})}))
   // 每一类要求各写一条，一艘都不符合时，后台逐对检查是哪两类互相矛盾
-  const each=[...hunt.hue.length?[{name:'主色'+hunt.hue.join('或'),hue:hunt.hue}]:[],...rows.map((r,i)=>[...r.slice(0,3),i]).filter(([key,,opts])=>!opts.some(o=>hunt[key].includes(o[0])&&o[1].some(id=>hunt.parts.includes(id)))).map(([key,label,opts,i])=>({name:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?o[0]:label+'：'+o[0]).join('或'),looks:[looks[i]]})),...partAsks(partTree||[])]
-  wreckTurn++;wrecks=[];wreckMatched=0;wreckSifting=wreckSeen>0;wreckOdds=null
-  wreckRunner().postMessage({turn:wreckTurn,rule:{star:hunt.star,hue:hunt.hue,parts:hunt.parts,looks},each});askShips()
+  const some=list=>list.length>3?`（${list.length} 种里任意一种）`:'：'+list.map(tintName).join('或')
+  const each=[...hunt.main.length?[{name:'主色'+some(hunt.main),main:hunt.main}]:[],...hunt.trim.length?[{name:'副色'+some(hunt.trim),trim:hunt.trim}]:[],...rows.map((r,i)=>[...r.slice(0,3),i]).filter(([key,,opts])=>!opts.some(o=>hunt[key].includes(o[0])&&o[1].some(id=>hunt.parts.includes(id)))).map(([key,label,opts,i])=>({name:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?o[0]:label+'：'+o[0]).join('或'),looks:[looks[i]]})),...partAsks(partTree||[])]
+  return{rule:{star:hunt.star,main:hunt.main,trim:hunt.trim,parts:hunt.parts,looks},each}
 }
+function siftShips(){
+  wreckTurn++;wrecks=[];wreckMatched=0;wreckSifting=wreckSeen>0;wreckOdds=null
+  wreckRunner().postMessage({turn:wreckTurn,...wreckRule()});askShips()
+}
+// 快速找要交给游戏的筛法。没选样子也没选颜色，就没有可以先筛的，只能逐个找
+function quickAsk(){const p=planOf?.(wreckRule().rule);return p&&(p.look||p.paint)?{...p.look?{quick:p.look.code}:{},...p.paint?{paint:p.paint.code}:{}}:null}
 // 部件树里点选的，拆成一条条互相独立的要求：同一组里选了几枝的算一条
 function partAsks(groups,above=''){
   return groups.flatMap(g=>{
@@ -609,12 +622,13 @@ function moreShips(){if(wreckPage>=Math.min(wreckMatched,wreckWant()))return;wre
 // 记住搜到哪里和列出来的船，重启游戏后能接着找
 function keepWreck(r){
   if(!r.id||!r.mark||r.total>wreckSeen||r.on&&Date.now()-wreckSaved<3000)return
-  wreckSaved=Date.now();wreckLast={...wreckLast,from:r.from,galaxy:r.galaxy,mark:r.mark,light:r.light,systems:r.systems,hits:wrecks.slice(0,1000).map(w=>[w.code,w.far,w.seed,w.star,w.on])}
+  wreckSaved=Date.now();wreckLast={...wreckLast,from:r.from,galaxy:r.galaxy,mark:r.mark,light:r.light,systems:r.systems,zones:r.zones,quick:r.quick?wreckLast?.quick:null,hits:wrecks.slice(0,1000).map(w=>[w.code,w.far,w.seed,w.star,w.on])}
   try{localStorage.wreckLast=JSON.stringify(wreckLast)}catch{}
 }
 // 画飞船的程序。模型和贴图都从游戏安装目录里读，读不到就只列位置
 async function readModels(){
-  try{const code=await fetch('/ship.js');if(!code.ok)throw Error('游戏里还是旧模块，存档后从 Steam 重启一次游戏就能看到样子');const m=await import('/ship.js');await m.ready();const p=await m.parts();partTree=p.tree;partEmpty=p.empty;models=m;return m}
+  try{const code=await fetch('/ship.js');if(!code.ok)throw Error('游戏里还是旧模块，存档后从 Steam 重启一次游戏就能看到样子');const m=await import('/ship.js');await m.ready();const p=await m.parts();partTree=p.tree;partEmpty=p.empty;tints=p.tints;planOf=p.plan;models=m;
+    if(hunt.hue?.length){hunt.main=[...hunt.main,...tints.filter(t=>hunt.hue.includes(t[1])).map(t=>t[0]),...hunt.hue.includes('橙')?[TINT_ORANGE]:[],...hunt.hue.includes('黑')?[TINT_BLACK]:[]]}delete hunt.hue;saveHunt();if(wreckWorker)siftShips();return m}   // 以前只能选色系，换成这个色系的全部色号
   catch(e){modelsWhy=e.message;return false}
   finally{if($('main').shown?.startsWith('wreck'))$('main').shown=''}
 }
@@ -630,7 +644,7 @@ function wreckRunner(){
     wreckMatched=data.matched;wreckSifting=data.busy
     for(const[i,w]of data.list.entries())wrecks[data.from+i]={...w,at:[...Array(8).keys()].filter(n=>w.on>>n&1).map(n=>n+1)}
     enoughWreck();if(group==='wreck')drawWreck()}})
-  wreckWorker.postMessage({sample:10000});sift();return wreckWorker
+  wreckWorker.postMessage({sample:10000});siftShips();return wreckWorker
 }
 async function askWreck(q,method){
   if(wreckBusy&&method)return void setTimeout(()=>askWreck(q,method),50)   // 点了按钮就一定要送到
@@ -659,13 +673,13 @@ function enoughWreck(){if(!wreck?.id||!wreckGoal||wreckMatched<wreckGoal)return;
 function pollWreck(now){if(!state||!now&&!wreck?.on&&group!=='wreck')return;if(now||Date.now()-wreckAt>(group==='wreck'&&!document.hidden?wreck?.on?900:4000:8000))askWreck({})}
 function startWreck(){
   if(hunt.away&&hunt.from.length<12){wreckSay=`还差 ${12-hunt.from.length} 个符文。`;return drawWreck()}
-  wreckGoal=hunt.enough;wreckJump=true;wreckSay='正在核对算法，马上开始。';wreckLast={star:hunt.star.join()};askShips();drawWreck()
-  askWreck({start:1,...hunt.away?{from:hunt.from,...galaxyAsk(hunt)}:{},...hunt.star.length?{star:hunt.star.join()}:{}},'POST')
+  wreckGoal=hunt.enough;wreckJump=true;wreckSay='正在核对算法，马上开始。';const quick=hunt.slow?null:quickAsk();wreckLast={star:hunt.star.join(),quick};wreckCode=JSON.stringify(quick);askShips();drawWreck()
+  askWreck({start:1,...hunt.away?{from:hunt.from,...galaxyAsk(hunt)}:{},...hunt.star.length?{star:hunt.star.join()}:{},...quick||{}},'POST')
 }
 // 接着上次的进度找：起点、恒星颜色和搜到的位置都用上次的，上次列出来的船也放回来
 function resumeWreck(){
-  wreckGoal=hunt.enough&&hunt.enough+(wreckLast.hits?.length||0);wreckJump=true;wreckSay='正在核对算法，马上开始。';askShips();drawWreck()
-  askWreck({start:1,from:wreckLast.from,galaxy:wreckLast.galaxy,mark:wreckLast.mark,...wreckLast.star?{star:wreckLast.star}:{}},'POST')
+  wreckGoal=hunt.enough&&hunt.enough+(wreckLast.hits?.length||0);wreckJump=true;wreckSay='正在核对算法，马上开始。';wreckCode=JSON.stringify(wreckLast.quick||null);askShips();drawWreck()
+  askWreck({start:1,from:wreckLast.from,galaxy:wreckLast.galaxy,mark:wreckLast.mark,...wreckLast.star?{star:wreckLast.star}:{},...wreckLast.quick||{}},'POST')
 }
 const moreWreck=()=>wreck?.full&&hunt.enough?`再找 ${hunt.enough} 艘`:'接着找'
 // 缩略图：逐张画，只画正看得见的，画过的留着
@@ -729,58 +743,125 @@ function partPicture(key,names,front){
 }
 // 选了哪些样子，点一下去掉；再按随便抽的一万艘估算有多少见
 function showChosen(){
-  const box=$('wreckOdds'),again=()=>{saveHunt();$('main').shown='';sifted()},twin=o=>o[1].some(id=>hunt.parts.includes(id)),list=[...hunt.hue.map(h=>['主色'+h,()=>{hunt.hue=hunt.hue.filter(v=>v!==h)}]),...LOOK.filter(shows).flatMap(([k,label,opts])=>opts.filter(o=>hunt[k]?.includes(o[0])&&!twin(o)).map(o=>[o[1].length?o[0]:label+'：'+o[0],()=>{hunt[k]=hunt[k].filter(v=>v!==o[0])}]))]
+  const box=$('wreckOdds'),again=()=>{saveHunt();$('main').shown='';sifted()},twin=o=>o[1].some(id=>hunt.parts.includes(id)),list=[...[['main','主色'],['trim','副色']].flatMap(([k,t])=>hunt[k].length>8?[[`${t}：选了 ${hunt[k].length} 种`,()=>{hunt[k]=[]}]]:hunt[k].map(c=>[c?`${t}：${tintName(c)}`:'没有副色',()=>{hunt[k]=hunt[k].filter(v=>v!==c)},c])),...LOOK.filter(shows).flatMap(([k,label,opts])=>opts.filter(o=>hunt[k]?.includes(o[0])&&!twin(o)).map(o=>[o[1].length?o[0]:label+'：'+o[0],()=>{hunt[k]=hunt[k].filter(v=>v!==o[0])}]))]
   ;(function walk(groups,above){for(const g of groups)for(const o of g){const many=g.length>1,name=many?partName(g,o):'';if(many&&hunt.parts.includes(o.id))list.push([above+(PART[g[0].id]?.[0]||'零件')+'：'+name,()=>{hunt.parts=hunt.parts.filter(id=>id!==o.id);for(const[k,,opts]of LOOK)if(hunt[k])hunt[k]=hunt[k].filter(t=>!opts.some(v=>v[0]===t&&v[1].includes(o.id)))}]);walk(o.kids,many?above+name+' › ':above)}})(partTree||[],'')
   if(!list.length)return box.replaceChildren()
   const n=wreckOdds?.odds,say=n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:`没有互相矛盾的，只是凑在一起极少见：估计大约每 ${about(wreckOdds.guess)}艘里才有一艘。最挑的是${wreckOdds.hard.map(([t,x])=>`“${t}”（去掉它会容易约 ${x} 倍）`).join('、')}。`
-  box.replaceChildren(el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，要同时满足（同一行里选的除外），点一下去掉'}),...list.map(([t,off])=>el('button',{textContent:t+' ×',onclick(){off();again()}}))),el('p',{className:n===0?'warn':'empty',textContent:say}))
+  box.replaceChildren(el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，要同时满足（同一行里选的除外），点一下去掉'}),...list.map(([t,off,c])=>el('button',{onclick(){off();again()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t+' ×'))),el('p',{className:n===0?'warn':'empty',textContent:say}))
 }
-function sifted(){if(wreck)wreck.full=false;wreckPage=300;sift();if($('wreckOdds'))showChosen();drawWreck();drawShip()}
+function sifted(){if(wreck)wreck.full=false;wreckPage=300;siftShips();if($('wreckOdds'))showChosen();drawWreck();if(hunt.step==='look')tryOn();else drawShip()}
 function drawWreck(){
-  const m=$('main'),key=`wreck${hunt.away}${!!models}${modelsWhy}`
+  const m=$('main'),look=!!models&&hunt.step==='look',key=`wreck${look}${hunt.away}${!!models}${modelsWhy}`
   if(!$('wreckSay')||m.shown!==key){
     const top=m.shown===''?m.scrollTop:0,treeTop=$('partTree')?.scrollTop||0;pending.clear();iconWatcher.disconnect();const focus=document.activeElement?.closest?.('.chips')&&[document.activeElement.closest('.chips').ariaLabel,document.activeElement.textContent];m.shown=key
     const pick=el('div',{className:'pick2',role:'group',ariaLabel:'从哪里开始找'},...[[false,'从我所在的星系开始'],[true,'用符文指定起点']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){hunt.away=v;wreckSay='';saveHunt();drawWreck()}});b.setAttribute('aria-pressed',hunt.away===v);return b}))
     const flat=(key,label,opts,after)=>el('div',{className:'chips',role:'group',ariaLabel:label},el('span',{textContent:label}),...opts.map(([v,t,c])=>{const b=el('button',{onclick(){hunt[key]=hunt[key].includes(v)?hunt[key].filter(n=>n!==v):[...hunt[key],v];b.setAttribute('aria-pressed',hunt[key].includes(v));saveHunt();sifted()}},el('i',{className:'dot',style:'background:'+c}),t);b.setAttribute('aria-pressed',hunt[key].includes(v));return b}))
     const goal=el('select',{ariaLabel:'找多少艘',onchange(){hunt.enough=+goal.value;saveHunt();if(!hunt.enough||wreck?.on)wreckGoal=hunt.enough;askShips();enoughWreck();drawWreck()}},...[10,50,200,1000,0].map(n=>el('option',{value:n,textContent:n?`找到 ${n} 艘就停`:'一直找，直到我点停止'})));goal.value=hunt.enough
+    const steps=el('div',{className:'steps',role:'group',ariaLabel:'步骤'},...[['look','1','选搭配，看预览'],['find','2','去宇宙里搜索']].map(([v,n,t])=>{const b=el('button',{onclick(){wreckStep(v)}},el('b',{textContent:n}),t);b.setAttribute('aria-pressed',look===(v==='look'));return b}))
+    const ways=el('div',{className:'pick2',role:'group',ariaLabel:'怎么找'},...[[false,'快速找'],[true,'逐个找']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){hunt.slow=v;saveHunt();for(const c of ways.children)c.setAttribute('aria-pressed',c===b);drawWreck()}});b.setAttribute('aria-pressed',hunt.slow===v);return b}))
     m.replaceChildren(el('h2',{textContent:'找拦截机'}),
-      el('p',{className:'empty',textContent:'找坠毁在星球上、可以修好开走的哨兵飞船。同一个星系里坠毁的拦截机都长一个样，所以一个星系只列一艘。'}),
-      el('section',{className:'ask'},pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck).concat(galaxyPick(hunt,()=>{wreckSay='';saveHunt();drawWreck()})):[]),
-      el('section',{className:'ask'},flat('star','恒星颜色，不选就是全都找',ROW.star.o.map(([v,t,c])=>[v[0],t,c]))),
-      ...models?[el('section',{className:'ask'},el('h3',{textContent:'样子'}),el('p',{className:'empty',textContent:'每一行是一项单独的要求，选了的各行要同时满足。'}),flat('hue','主色',HUES.map(([t,c])=>[t,t,c])),el('div',{className:'pick2',role:'group',ariaLabel:'怎么选样子'},...[[false,'常用样子'],[true,treeTitle()]].map(([v,t])=>{const b=el('button',{id:v?'treeTab':'',textContent:t,onclick(){hunt.deep=v;saveHunt();m.shown='';drawWreck()}});b.setAttribute('aria-pressed',hunt.deep===v);return b})),...hunt.deep?[el('div',{className:'line'},el('button',{textContent:'全部展开',onclick(){foldAll(false)}}),el('button',{textContent:'全部收起',onclick(){foldAll(true)}})),el('div',{id:'partTree'},...partRows(partTree))]:LOOK.filter(shows).map(lookChips),el('div',{id:'wreckOdds'}),el('p',{className:'empty',textContent:'选样子会立刻筛已经找到的，不用重新找。'+(hunt.deep?'这里是游戏零件表里的全部选项，哪一层都能直接点，点了下层就不用再点上层。同一组选多个是“任意一个”，不同组要同时满足；“常用样子”里选的也同时算数。':'同一类选多个是“任意一个”，“还要带的部件”是选中的都要有。')}))]:
-        [el('p',{className:'warn',textContent:models===false?`现在只能列出位置，看不到样子：${modelsWhy}。`:'正在从游戏文件读取飞船模型。'})],
+      el('p',{className:'empty',textContent:look?'先配出想要的样子，右边会配一艘符合的给你看。满意了再去搜索。':'找坠毁在星球上、可以修好开走的哨兵飞船。同一个星系里坠毁的拦截机都长一个样，所以一个星系只列一艘。'}),
+      ...models?[steps]:[el('p',{className:'warn',textContent:models===false?`现在只能列出位置，看不到样子：${modelsWhy}。`:'正在从游戏文件读取飞船模型。'})],
+      ...look?[
+        el('section',{className:'ask'},el('h3',{textContent:'颜色'}),el('div',{className:'tints'},tintPicker('main','主色','盖在机身上最显眼的颜色'),tintPicker('trim','副色','机翼和边上露出来的底色'))),
+        el('section',{className:'ask'},el('h3',{textContent:'部件'}),el('p',{className:'empty',textContent:'每一行是一项单独的要求，选了的各行要同时满足。没选的随便。'}),el('div',{className:'pick2',role:'group',ariaLabel:'怎么选部件'},...[[false,'常用部件'],[true,treeTitle()]].map(([v,t])=>{const b=el('button',{id:v?'treeTab':'',textContent:t,onclick(){hunt.deep=v;saveHunt();m.shown='';drawWreck()}});b.setAttribute('aria-pressed',hunt.deep===v);return b})),
+          ...hunt.deep?[el('div',{className:'line'},el('button',{textContent:'全部展开',onclick(){foldAll(false)}}),el('button',{textContent:'全部收起',onclick(){foldAll(true)}})),el('div',{id:'partTree'},...partRows(partTree))]:LOOK.filter(shows).map(lookChips),
+          el('p',{className:'empty',textContent:hunt.deep?'这里是游戏零件表里的全部选项，哪一层都能直接点，点了下层就不用再点上层。同一组选多个是“任意一个”，不同组要同时满足；“常用部件”里选的也同时算数。':'同一类选多个是“任意一个”，“还要带的部件”是选中的都要有。'})),
+        el('section',{id:'lookBar',className:'ask'},el('div',{id:'wreckOdds'}),el('div',{className:'line'},el('button',{className:'go',textContent:'下一步：去搜索',onclick(){wreckStep('find')}}),el('button',{textContent:'清除搭配',onclick(){hunt.main=[];hunt.trim=[];hunt.parts=[];for(const[k]of LOOK)delete hunt[k];saveHunt();m.shown='';sifted()}})))]:[
+        ...models?[el('section',{className:'ask'},el('h3',{textContent:'要找的样子'}),el('div',{id:'wreckOdds'}),el('button',{textContent:'改搭配',onclick(){wreckStep('look')}}))]:[],
+        el('section',{className:'ask'},el('h3',{textContent:'从哪里开始'}),pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck).concat(galaxyPick(hunt,()=>{wreckSay='';saveHunt();drawWreck()})):[]),
+        el('section',{className:'ask'},flat('star','恒星颜色，不选就是全都找',ROW.star.o.map(([v,t,c])=>[v[0],t,c]))),
+        ...models?[el('section',{className:'ask'},el('h3',{textContent:'怎么找'}),ways,el('p',{id:'wreckWay',className:'empty'}))]:[],
       el('section',{id:'wreckBar',className:'ask'},el('div',{className:'line'},el('button',{id:'wreckGo',className:'go',onclick:startWreck}),el('button',{id:'wreckStop',textContent:'停止',onclick(){askWreck({stop:1},'POST')}}),el('button',{id:'wreckMore',onclick(){wreckGoal=hunt.enough&&Math.min(wreckMatched,wreckWant())+hunt.enough;wreck.full=!!wreckGoal&&wreckMatched>=wreckGoal;askShips();if(wreck.full)drawWreck();else askWreck({more:1},'POST')}}),
-        el('button',{textContent:'清除条件',onclick(){hunt.star=[];hunt.hue=[];hunt.parts=[];for(const[k]of LOOK)delete hunt[k];saveHunt();m.shown='';sifted()}}),el('button',{id:'wreckAgain',textContent:'接着上次找',onclick:resumeWreck}),goal),el('p',{id:'wreckSay',className:'empty',role:'status'})),
-      el('div',{id:'wreckList'}))
+        el('button',{id:'wreckAgain',textContent:'接着上次找',onclick:resumeWreck}),goal),el('p',{id:'wreckSay',className:'empty',role:'status'})),
+      el('div',{id:'wreckList'})])
     if($('wreckOdds'))showChosen();if(models)markParts();if($('partTree'))$('partTree').scrollTop=treeTop
-    m.scrollTop=top;if(focus)[...m.querySelectorAll('.chips')].find(c=>c.ariaLabel===focus[0])?.querySelectorAll('button').forEach(b=>b.textContent===focus[1]&&b.focus())
+    if(tintOpen)$('main').querySelector('.tint.'+tintOpen)?.show?.();m.scrollTop=top;if(focus)[...m.querySelectorAll('.chips')].find(c=>c.ariaLabel===focus[0])?.querySelectorAll('button').forEach(b=>b.textContent===focus[1]&&b.focus())
   }
+  if(look)return
   const s=wreck,ran=!!s?.id,list=listed(),back=!ran&&!!wreckLast?.mark
   $('wreckAgain').hidden=!back
   $('wreckGo').textContent=ran?'重新找':'开始找';$('wreckStop').hidden=!s?.on;$('wreckMore').hidden=!ran||s.on||!!s.problem;$('wreckMore').textContent=moreWreck()
-  const done=ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系，${s.total.toLocaleString('en-US')} 个有坠毁的拦截机，符合条件的 ${Math.min(wreckMatched,wreckWant()).toLocaleString('en-US')} 艘，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`:''
-  $('wreckSay').textContent=wreckSay||(!ran?back?`上次搜到${wreckLast.light<1?'起点所在星区':`离起点${light(wreckLast.light)}处`}，看过 ${wreckLast.systems.toLocaleString('en-US')} 个星系，可以接着找。`:'由近到远找，不限数量，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':s.max&&s.total>=s.max?'现在游戏里还是旧模块，最多列这么多。存档后从 Steam 重启一次游戏，就没有这个上限了。':s.end?'起点周围 5 万光年已经找遍。':'已停止。'}${done}`)+(ran&&wreckSifting?'正在按条件筛已经找到的。':'')
+  const plan=models&&quickAsk(),moved=ran&&s.quick&&JSON.stringify(hunt.slow?null:plan)!==wreckCode,old=ran&&!hunt.slow&&wreckCode&&wreckCode!=='null'&&s.quick===undefined
+  if($('wreckWay'))$('wreckWay').textContent=hunt.slow?'挨个星系让游戏算，找到的都留着，换了搭配也能马上从里面筛。适合先随便看看都有什么。':plan?'先用公式把样子不对的星系跳过去，只让游戏核对可能对的，不会漏。越少见的样子越合适；恒星颜色只选紫色时还要快得多。它只留下符合当前搭配的，改了搭配要重新找。':'还没选样子，没有可以先跳过的，会按“逐个找”来。'
+  const seenWord=ran&&s.quick?`已算过 ${s.zones.toLocaleString('en-US')} 个星区的全部星系，让游戏核对了 ${s.systems.toLocaleString('en-US')} 个，`:ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系，${s.total.toLocaleString('en-US')} 个有坠毁的拦截机，`:''
+  const done=ran?`${seenWord}符合条件的 ${Math.min(wreckMatched,wreckWant()).toLocaleString('en-US')} 艘，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`:''
+  $('wreckSay').textContent=wreckSay||(!ran?back?`上次搜到${wreckLast.light<1?'起点所在星区':`离起点${light(wreckLast.light)}处`}，${wreckLast.quick?`算过 ${(wreckLast.zones||0).toLocaleString('en-US')} 个星区`:`看过 ${wreckLast.systems.toLocaleString('en-US')} 个星系`}，可以接着找。`:'由近到远找，不限数量，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':s.max&&s.total>=s.max?'现在游戏里还是旧模块，最多列这么多。存档后从 Steam 重启一次游戏，就没有这个上限了。':s.end?'起点周围 5 万光年已经找遍。':'已停止。'}${done}`)+(ran&&wreckSifting?'正在按条件筛已经找到的。':'')+(moved&&!wreckSay?'搭配改过了，要点“重新找”才会按新的找；下面是从已经找到的里筛的。':'')+(old&&!wreckSay?'游戏里还是旧模块，现在是逐个找；存档后从 Steam 重启一次游戏就能快速找。':'')
   $('wreckSay').className=wreckSay||s?.problem?'warn':'empty'
   const box=$('wreckList');if(box.of!==`${s?.id??0}/${wreckTurn}`){box.of=`${s?.id??0}/${wreckTurn}`;watcher.disconnect();seen.clear();box.replaceChildren()}
   const show=list.slice(box.children.length)   // 按发现的先后排，后来的只会接在后面
   for(const w of show){
     const b=el('button',{className:'ship',onclick(){wreckPick=w;for(const c of box.children)c.setAttribute('aria-pressed',c===b);drawShip();$('side').scrollIntoView({block:'nearest'})}},el('div',{className:'shot'}),el('small',{},el('i',{className:'dot',style:'background:'+ROW.star.o[w.star][2]}),light(w.far)))
-    b.ship=w;b.ariaLabel=`拦截机，${w.hue?'主色'+w.hue+'，':''}${ROW.star.o[w.star][1]}色恒星，${light(w.far)}`;b.setAttribute('aria-pressed',wreckPick===w);picture(b);box.append(b);watcher.observe(b)}
+    b.ship=w;b.ariaLabel=`拦截机，${w.main?'主色 '+tintName(w.main)+'，':''}${ROW.star.o[w.star][1]}色恒星，${light(w.far)}`;b.setAttribute('aria-pressed',wreckPick===w);picture(b);box.append(b);watcher.observe(b)}
   if(wreckJump&&box.firstChild){wreckJump=false;m.scrollTo({top:box.offsetTop-m.offsetTop-$('wreckBar').offsetHeight-10})}
+}
+// 主色、副色下拉：一共就这么多色号，按色系排开，点色系的名字是整系都要
+let tintOpen=''
+function tintPicker(key,label,hint){
+  const box=el('div',{className:'tint '+key}),now=()=>hunt[key],set=list=>{hunt[key]=list;saveHunt();fresh();sifted()},flip=c=>set(now().includes(c)?now().filter(v=>v!==c):[...now(),c])
+  const cap=el('button',{className:'open',onclick(){tintOpen===key?box.hide():box.show()}}),pane=el('div',{className:'pane',role:'group',ariaLabel:label+'的色号',hidden:true})
+  const swatch=(c,text)=>{const b=el('button',{className:text?'wide':'sw',title:tintName(c),ariaLabel:tintName(c),onclick(){flip(c)}},...text?[...c?[el('i',{className:'dot',style:'background:'+c})]:[],text]:[]);if(!text)b.style.background=c;b.tint=c;return b}
+  const rows=FAMILY.map(f=>[f,tints.filter(t=>t[1]===f).map(t=>t[0])]).filter(f=>f[1].length).map(([f,list])=>el('div',{className:'fam'},el('button',{className:'name',textContent:f,title:`${f}色系全要`,onclick(){const all=list.every(c=>now().includes(c));set(all?now().filter(c=>!list.includes(c)):[...new Set([...now(),...list])])}}),el('div',{className:'row'},...list.map(c=>swatch(c)))))
+  pane.append(el('div',{className:'fam'},...key==='main'?[swatch(TINT_ORANGE,'亮橙涂装（每 4 艘有 1 艘）'),swatch(TINT_BLACK,'黑色涂装（每 4 艘有 1 艘）')]:[swatch('','没有副色（一半的拦截机）')]),...rows,el('div',{className:'line'},el('span',{textContent:'游戏里一共就这些色号，可以选多个。'}),el('button',{textContent:'不限',onclick(){set([])}}),el('button',{textContent:'收起',onclick(){box.hide();cap.focus()}})))
+  function fresh(){
+    const list=now();cap.replaceChildren(el('b',{textContent:label}),...list.slice(0,6).map(c=>el('i',{className:c?'dot':'dot bare',style:c?'background:'+c:''})),el('span',{textContent:!list.length?'不限':list.length===1?tintName(list[0]):`${list.length} 种里任意一种`}),el('small',{textContent:'▾'}))
+    for(const b of pane.querySelectorAll('button'))if(b.tint!==undefined)b.setAttribute('aria-pressed',list.includes(b.tint))
+  }
+  box.show=()=>{for(const o of $('main').querySelectorAll('.tint'))if(o!==box)o.hide?.();tintOpen=key;pane.hidden=false;cap.setAttribute('aria-expanded',true)};box.hide=()=>{if(tintOpen===key)tintOpen='';pane.hidden=true;cap.setAttribute('aria-expanded',false)}
+  box.onkeydown=e=>{if(e.key==='Escape'){box.hide();cap.focus()}}
+  cap.setAttribute('aria-expanded',false);box.append(cap,el('small',{textContent:hint}),pane);fresh();return box
+}
+document.addEventListener('pointerdown',e=>{if(tintOpen&&e.target.isConnected&&!e.target.closest('.tint'))for(const b of document.querySelectorAll('.tint'))b.hide?.()})
+function wreckStep(v){hunt.step=v;saveHunt();tintOpen='';$('main').shown='x';$('main').scrollTop=0;$('side').of='';drawWreck();if(v==='look')tryOn();else drawShip()}
+// 预览：后台随便试种子，配出一艘符合当前搭配的。没选的部件随机，所以每次“换一艘”都不一样
+let trying=null,forgers=[],tryTurn=0,tryTimer=0
+function tryOn(again){
+  if(!models||hunt.step!=='look'||group!=='wreck')return
+  const{rule}=wreckRule(),ask=JSON.stringify([rule.main,rule.trim,rule.parts,rule.looks]);if(!again&&trying?.ask===ask)return drawTry()
+  tryTurn++;clearTimeout(tryTimer);trying={ask,ship:!again&&trying?.ship||null,busy:true,tries:0};drawTry()
+  const id=tryTurn;tryTimer=setTimeout(()=>{
+    const p=planOf(rule);if(p.look?.rate===0||p.paint?.rate===0){trying.busy=false;trying.ship=null;trying.none=true;return drawTry()}
+    if(!forgers.length)forgers=Array.from({length:Math.min(4,Math.max(1,(navigator.hardwareConcurrency||4)>>1))},()=>Object.assign(new Worker('/wreck.js',{type:'module'}),{onmessage({data}){
+      if(data.forged!==tryTurn||!trying.busy)return
+      trying.tries+=data.tries;trying.left--
+      if(data.ship){trying.ship={...data.ship};trying.busy=false;for(const w of forgers)w.postMessage({unforge:1})}else if(!trying.left){trying.busy=false;trying.ship=null}
+      drawTry()}}))
+    trying.left=forgers.length;for(const w of forgers)w.postMessage({forge:{id,rule,code:p.look?.code||'',paint:p.paint?.code||'',most:4e8}})},again?0:250)
+}
+function drawTry(){
+  const side=$('side'),t=trying,w=t?.ship;if(!t||group!=='wreck'||hunt.step!=='look')return
+  if(side.of!=='try'||side.ship!==(w?.seed||'')){
+    closeShip?.();closeShip=null;side.of='try';side.ship=w?.seed||'';const stand=el('div',{id:'wreckView'})
+    side.replaceChildren(el('h3',{textContent:'预览'}),...w?[stand]:[],el('p',{id:'trySay',role:'status'}),
+      ...w?[el('div',{className:'seed'},el('span',{textContent:'外观种子'}),el('code',{textContent:w.seed}),el('button',{textContent:'复制',onclick(e){navigator.clipboard.writeText(w.seed).then(()=>e.target.textContent='已复制',()=>e.target.textContent='复制不了')}}))]:[],
+      el('div',{className:'line'},el('button',{id:'tryMore',textContent:'换一艘',onclick(){tryOn(true)}}),...w?[el('button',{textContent:'放大看',onclick(){open('/ship.html?seed='+w.seed,'_blank','noopener')}})]:[],el('button',{className:'go',textContent:'就找这种样子',onclick(){wreckStep('find')}})),
+      ...w?[el('dl',{className:'facts'},...shipFacts(w).flatMap(([k,v])=>[el('dt',{textContent:k}),el('dd',{},...[v].flat())])),el('p',{textContent:'你选的都照做，没选的是随机配的。种子只对应这一艘的样子；搜索时找的是符合搭配的，不要求和它一模一样。'})]:[])
+    if(w)closeShip=models.mount(stand,w.seed)
+  }
+  const clash=wreckOdds?.odds===0&&wreckOdds.clash.length
+  $('trySay').textContent=t.busy?'正在配一艘出来，少见的搭配要等几秒。':w?'':t.none||clash?'这样搭配有冲突，配不出来。左下方写了是哪几项。':'这样搭配太少见，试了十几亿个种子也没碰上。去掉一两项再看，或者直接去搜索。'
+  $('trySay').hidden=!$('trySay').textContent;$('trySay').className=!t.busy&&!w?'warn':'empty'
+}
+// 一艘船的样子，列成一行行
+function shipFacts(w){
+  if(!w.parts)return[]
+  const dot=c=>[el('i',{className:'dot',style:'background:'+c}),tintName(c)],name=o=>o[0]
+  return[['主色',w.main?dot(w.main):'没有上色'],['副色',w.trim?dot(w.trim):'没有副色'],...LOOK.slice(0,1).concat(LOOK.slice(1).filter(r=>r[2].some(o=>o[1].length&&has(w,o[1])))).map(r=>[r[1],r[2].filter(o=>o[1].length?has(w,o[1]):!r[2].some(v=>v[1].length&&has(w,v[1]))).map(name).join('、')])]
 }
 let closeShip=null
 function drawShip(){
+  if(models&&hunt.step==='look')return tryOn()
   const side=$('side'),w=wreckPick
   if(side.ship===w&&side.firstChild&&side.of==='wreck')return
   side.ship=w;side.of='wreck'
   if(!w)return side.replaceChildren(el('p',{textContent:'点“开始找”，再从图里挑喜欢的样子。点一艘看可以转动的立体模型和去那里的符文。只读取游戏数据，不改动存档。'}))
-  closeShip?.();closeShip=null;const stand=el('div',{id:'wreckView'}),codes=w.at.map(n=>runesOf(n.toString(16).toUpperCase()+w.code.slice(1))),name=o=>o[0]
-  const looks=w.parts?[['主色',w.hue||'没有上色'],...w.trim&&w.trim!==w.hue?[['点缀色',w.trim]]:[],...LOOK.slice(0,1).concat(LOOK.slice(1).filter(r=>r[2].some(o=>o[1].length&&has(w,o[1])))).map(r=>[r[1],r[2].filter(o=>o[1].length?has(w,o[1]):!r[2].some(v=>v[1].length&&has(w,v[1]))).map(name).join('、')])]:[]
+  closeShip?.();closeShip=null;const stand=el('div',{id:'wreckView'}),codes=w.at.map(n=>runesOf(n.toString(16).toUpperCase()+w.code.slice(1)))
+  const looks=shipFacts(w)
   side.replaceChildren(...models?[stand,el('button',{textContent:'在新标签页放大看',onclick(){open('/ship.html?seed='+w.seed,'_blank','noopener')}})]:[],
     el('h3',{textContent:codes.length>1?`这个星系有 ${codes.length} 颗行星上有坠毁的拦截机，去哪颗都行`:'坠毁在这颗腐化行星上'}),
     ...codes.map(c=>el('div',{},mini(c),el('p',{textContent:`${c[0]} 号行星，代码 ${c}`}))),elsewhere(galaxyOf(w.code)),
-    el('button',{textContent:'以它为起点继续找',onclick(){hunt.away=true;hunt.from=codes[0];hunt.galaxy=galaxyOf(w.code);saveHunt();$('main').shown='';$('main').scrollTop=0;drawWreck()}}),
-    el('dl',{className:'facts'},...[['离起点',light(w.far)],['恒星颜色',ROW.star.o[w.star][1]],...looks,['外观种子',w.seed]].flatMap(([t,v])=>[el('dt',{textContent:t}),el('dd',{textContent:v})])),
+    el('button',{textContent:'以它为起点继续找',onclick(){hunt.away=true;hunt.from=codes[0];hunt.galaxy=galaxyOf(w.code);saveHunt();hunt.step='find';$('main').shown='';$('main').scrollTop=0;drawWreck()}}),
+    el('dl',{className:'facts'},...[['离起点',light(w.far)],['恒星颜色',ROW.star.o[w.star][1]],...looks,['外观种子',w.seed]].flatMap(([t,v])=>[el('dt',{textContent:t}),el('dd',{},...[v].flat())])),
     el('p',{textContent:'等级（S、A、B、C）和栏位要到坠毁点才知道，同一颗星球上各个坠毁点不一样；样子不变，不满意就换一个坠毁点。到了以后，打掉不谐共鸣器拿回响定位仪，或用哨兵主舰掉的人工智能碎片，就能找到坠毁点。'}))
   if(models)closeShip=models.mount(stand,w.seed)
 }

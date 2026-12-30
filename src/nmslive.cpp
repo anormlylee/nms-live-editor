@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "gamefiles.h"
+#include "looks.h"
 #include "textinput.h"
 
 #define API __attribute__((visibility("default")))
@@ -1903,27 +1904,6 @@ static void checkWreck() {
     need(reinterpret_cast<void *>(S.basics), 0x4EC, strWord(28, 19, pBuildings), "建筑密度");
 }
 
-struct Dice {   // 游戏的随机数
-    uint32_t value, carry;
-    explicit Dice(uint64_t seed) {
-        const uint32_t low = static_cast<uint32_t>(seed), high = static_cast<uint32_t>(seed >> 32);
-        value = std::max(1u, low), carry = high ^ low ^ (low >> 16 | low << 16);
-    }
-    Dice(uint32_t v, uint32_t c) : value(v), carry(c) {}
-    uint32_t next() {
-        const uint64_t t = static_cast<uint64_t>(value) * 0x5A76F899u + carry;
-        carry = t >> 32;
-        return value = static_cast<uint32_t>(t);
-    }
-    Dice &skip(int n) { while (n-- > 0) next(); return *this; }
-    uint64_t seed() {
-        const uint64_t low = next(), high = next();
-        uint64_t v = (high << 32 | low) ^ high >> 1;
-        v = v * 0x64DD81482CBD31D7u, v ^= v >> 33;
-        v = v * 0xE36AA5C613612997u;
-        return v ^ v >> 33;
-    }
-};
 // 要紧接在 describe 之后调用。它是游戏的简化版生成，和完整生成有两处不同，这里补成完整生成走到这一步时的样子：
 // 行星数已经加上了附加行星，而定位点只按原有的算；避让行星的范围没有填，生成器里留着的是玩家所在星系的
 static const float kBall[5] = {195072, 147456, 96768, 23040, 784896};   // 各种大小的行星要避让的半径，是行星半径的一倍半
@@ -1961,10 +1941,115 @@ static struct : Walk {
     size_t taken = 0, dropped = 0;                           // 面板取走了多少；最早的丢掉了多少
     std::deque<Wreck> found;
     bool resumed = false;                                    // 是不是接着上次的进度找的
+    bool quick = false, over = false;                        // 快速找：先算样子再让游戏核对；over 是已经走完
+    uint64_t zones = 0;                                      // 快速找时算过多少个星区
+    float far = 0;                                           // 快速找时搜到多远
     size_t total() const { return dropped + found.size(); }
 } gWreck;
 
 static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
+
+// 快速找：几个线程由近到远直接从星系编号算外观，只留样子对的，按先后排好，等游戏线程来取、逐个核对。
+// 紫色星系的步数固定，一步就算出来；普通星系的步数因行星位置而变，算不出是哪一个，就把可能的步数全试一遍，有一个合条件就交给游戏核对，所以不会漏。
+// 线程是固定的几个，开了就一直留着，原因见 serve
+struct Sweep {
+    struct Hit { uint64_t system, seed; float light; };
+    struct Piece {
+        bool ready = false, taken = false, done = false;     // 星系数量问过游戏了；有线程在算；算完了
+        int turn = 0, shell = 0;
+        size_t at = 0;
+        float light = 0;
+        uint64_t galaxy = 0;
+        std::vector<Walk::Spot> spots;
+        std::vector<int> last;                               // 每个星区最大的普通星系号
+        std::shared_ptr<const Filter> looks;
+        std::vector<Hit> hits;
+    };
+    std::mutex lock;
+    std::condition_variable wake;
+    std::deque<std::shared_ptr<Piece>> pieces;               // 按由近到远排，最前面的先取
+    std::shared_ptr<const Filter> looks;
+    Walk walk;
+    size_t waiting = 0;                                      // 算好了还没取走的有多少艘
+    int turn = 0;
+    bool on = false, ended = false, started = false, plain = false, purple = false;
+    std::shared_ptr<Piece> now;                              // 正在核对的一份和核对到第几艘，只有游戏线程用
+    size_t next = 0;
+
+    std::shared_ptr<Piece> free() { for (auto &p : pieces) if (p->ready && !p->taken) return p; return nullptr; }
+    bool room() const { return !ended && pieces.size() < (plain ? 128 : 1024) && (waiting < 20000 || pieces.empty()); }
+    void cut() {                                             // 从走法里切下一份
+        if (walk.at >= walk.ring.size()) {
+            if (walk.shell >= kSeekFar) { ended = true; return; }
+            walk.shell++, nextShell(walk);
+            return;
+        }
+        auto p = std::make_shared<Piece>();
+        const size_t to = std::min<size_t>(walk.at + (plain ? 1 : 64), walk.ring.size());
+        p->spots.assign(walk.ring.begin() + walk.at, walk.ring.begin() + to);
+        p->turn = turn, p->shell = walk.shell, p->at = walk.at = to, p->light = p->spots.back().far * kVoxelLight, p->galaxy = walk.galaxy, p->looks = looks;
+        p->ready = !plain, p->last.assign(p->spots.size(), 0);
+        pieces.push_back(p);
+    }
+    static void study(const Piece &p, bool purple, const Guess &guess, std::vector<Hit> &hits) {
+        for (size_t i = 0; i < p.spots.size(); i++) {
+            const auto &v = p.spots[i];
+            const uint64_t voxel = p.galaxy << 32 | voxelOf(v.x, v.y, v.z);
+            auto check = [&](uint64_t n) {
+                const uint64_t system = n << 40 | voxel;
+                guess.each(system, *p.looks, [&](uint64_t seed) { hits.push_back({system, seed, v.far * kVoxelLight}); });
+            };
+            for (uint64_t n = 1; n <= static_cast<uint64_t>(p.last[i]); n++) check(n);
+            if (purple) for (uint64_t n = Guess::kPurple; n < Guess::kPurpleEnd; n++) check(n);
+        }
+    }
+    void work() {
+        pthread_setname_np("nms-live-sweep");
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); // 让着游戏
+        const Guess guess;
+        std::unique_lock<std::mutex> l(lock);
+        for (;;) {
+            wake.wait(l, [&] { return on && (free() || room()); });
+            auto p = free();
+            if (!p) { cut(); continue; }
+            p->taken = true;
+            const bool violet = purple;
+            l.unlock();
+            std::vector<Hit> hits;
+            study(*p, violet, guess, hits);
+            l.lock();
+            p->hits = std::move(hits), p->done = true;
+            if (p->turn == turn) waiting += p->hits.size();
+        }
+    }
+    void start(const Walk &from, std::shared_ptr<const Filter> with, bool usual, bool violet) {
+        std::lock_guard<std::mutex> l(lock);
+        turn++, pieces.clear(), waiting = 0, walk = from, looks = std::move(with), plain = usual, purple = violet, ended = false, on = true, now = nullptr, next = 0;
+        if (!started) for (int n = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 1, 4); n > 0; n--) std::thread([this] { work(); }).detach();
+        started = true;
+        wake.notify_all();
+    }
+    void go(bool yes) { std::lock_guard<std::mutex> l(lock); on = yes; wake.notify_all(); }
+    // 取下一份来核对，顺便替后面的问游戏每个星区有几个普通星系。没有算好的就返回假；全部走完时 all 为真。拿不到锁就等下一帧，不让游戏停下来等
+    bool take(bool &all) {
+        std::unique_lock<std::mutex> l(lock, std::try_to_lock);
+        if (!l) return false;
+        bool more = false;
+        int asked = 0;
+        for (auto &p : pieces) {
+            if (p->ready) continue;
+            if (asked++ >= 16) break;
+            for (size_t i = 0; i < p->spots.size(); i++) p->last[i] = lastSystem(p->galaxy, voxelOf(p->spots[i].x, p->spots[i].y, p->spots[i].z));
+            p->ready = more = true;
+        }
+        const bool got = !pieces.empty() && pieces.front()->done;
+        if (got) now = pieces.front(), next = 0, pieces.pop_front(), waiting -= now->hits.size();
+        else all = ended && pieces.empty();
+        if (got || more) wake.notify_all();
+        return got;
+    }
+};
+static Sweep &gSweep = *new Sweep;   // 故意不释放：游戏退出时线程可能还在用
 
 // 先算几个早已核对过的星系（后四个在别的银河），再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
 static std::string proveWreck(char *sys, uint64_t from) {   // from 是起点所在的银河
@@ -2007,12 +2092,8 @@ static void wreckFrame() {
     Wants usual = s.star;
     usual.reset(4);
     const bool plain = s.star.none() || usual.any(), purple = s.star.none() || s.star[4];
-    for (uint64_t begin = micros(); s.on && s.total() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
-        uint64_t system;
-        float light;
-        const int got = walkOn(s, plain, purple, system, light);
-        if (got < 0) s.on = false;
-        if (got <= 0) continue;
+    // 让游戏算出这个星系，有坠毁点就记下。expect 是快速找时算出的几种可能的外观种子，都和游戏的对不上就不要
+    auto look = [&](uint64_t system, float light, const std::vector<uint64_t> *expect) {
         char *data = describe(system, s.problem);
         if (data) {
             const int star = peek<int>(gAttributes, kStarAttributes + kStarColour), planets = peek<int>(data, kPlanets);
@@ -2020,10 +2101,38 @@ static void wreckFrame() {
             int bad = 0;
             if ((s.star.none() || s.star[star]) && peek<int>(data, dRace) != kNoRace)
                 for (int i = 0; i < planets; i++) bad |= wrecksOn(data + kInputs + i * kInputSize, system | static_cast<uint64_t>(i + 1) << 52) << i;
-            if (bad) s.found.push_back({system, afterSpots(sys, data).skip(kDiceAfter).seed(), light, star, bad});
+            if (bad) {
+                const uint64_t seed = afterSpots(sys, data).skip(kDiceAfter).seed();
+                if (!expect || std::find(expect->begin(), expect->end(), seed) != expect->end()) s.found.push_back({system, seed, light, star, bad});
+            }
         }
         while (s.found.size() > wreckKeep() && s.dropped < s.taken) s.found.pop_front(), s.dropped++;
         if (!s.problem.empty()) { s.on = false; say("找拦截机停止：%s", s.problem.c_str()); }
+    };
+    for (uint64_t begin = micros(); s.on && s.total() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
+        if (s.quick) {
+            auto &w = gSweep;
+            if (!w.now) {
+                bool all = false;
+                if (!w.take(all)) { if (all) s.on = false, s.over = true; return; }
+            }
+            if (w.next < w.now->hits.size()) {
+                const auto &hits = w.now->hits;              // 同一个星系可能有几种步数都合条件，只让游戏算一次
+                const uint64_t system = hits[w.next].system;
+                std::vector<uint64_t> seeds;
+                const float light = hits[w.next].light;
+                for (; w.next < hits.size() && hits[w.next].system == system; w.next++) seeds.push_back(hits[w.next].seed);
+                if (systemExists(system)) look(system, light, &seeds);
+                continue;
+            }
+            s.shell = w.now->shell, s.at = w.now->at, s.far = w.now->light, s.zones += w.now->spots.size(), w.now = nullptr;
+            continue;
+        }
+        uint64_t system;
+        float light;
+        const int got = walkOn(s, plain, purple, system, light);
+        if (got < 0) s.on = false;
+        if (got > 0) look(system, light, nullptr);
     }
 }
 static std::string wreckState(const Args &a) {
@@ -2036,8 +2145,8 @@ static std::string wreckState(const Args &a) {
     s.taken = std::min(from, s.total());
     const size_t first = std::max(s.taken, s.dropped);       // 这次从第几艘给起
     char b[320];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"first\":%zu,\"end\":%s,\"resumed\":%s,\"mark\":\"%d,%zu,%llu\",\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.total(), first, s.ended() ? "true" : "false", s.resumed ? "true" : "false",
-             s.shell, s.busy() ? s.at - 1 : s.at, static_cast<unsigned long long>(s.systems), static_cast<int>(s.galaxy));
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"first\":%zu,\"end\":%s,\"resumed\":%s,\"quick\":%s,\"zones\":%llu,\"mark\":\"%d,%zu,%llu\",\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.quick ? s.far : s.light(), s.total(), first, (s.quick ? s.over : s.ended()) ? "true" : "false", s.resumed ? "true" : "false",
+             s.quick ? "true" : "false", static_cast<unsigned long long>(s.zones), s.shell, s.busy() ? s.at - 1 : s.at, static_cast<unsigned long long>(s.quick ? s.zones : s.systems), static_cast<int>(s.galaxy));
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
     for (size_t i = first; i < s.total() && i < first + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
         const Wreck &w = s.found[i - s.dropped];
@@ -2049,12 +2158,13 @@ static std::string wreckState(const Args &a) {
 static std::string wreckSet(const Args &a) {
     auto &s = gWreck;
     if (!gWreckProblem.empty()) return fail("与当前游戏版本不兼容，找拦截机已停用：" + gWreckProblem);
-    if (a.count("stop")) { s.on = false; return wreckState(a); }
+    if (a.count("stop")) { s.on = false; if (s.quick) gSweep.go(false); return wreckState(a); }
     if (!playing()) return fail("还没有进入存档，或者正在加载");
     if (a.count("more")) {
         if (!s.id || !s.problem.empty()) return fail("还没有开始找");
-        if (s.ended()) return fail("已经找遍了起点周围 5 万光年");
+        if (s.quick ? s.over : s.ended()) return fail("已经找遍了起点周围 5 万光年");
         s.on = true;
+        if (s.quick) gSweep.go(true);
         return wreckState(a);
     }
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
@@ -2067,6 +2177,12 @@ static std::string wreckSet(const Args &a) {
             if (c < '0' || c > '4') return fail("恒星颜色不正确");
             star.set(c - '0');
         }
+    std::shared_ptr<const Filter> looks;                      // 带着筛法就是快速找
+    if (a.count("quick") || a.count("paint")) {
+        auto text = [&](const char *key) { auto i = a.find(key); return i == a.end() ? std::string() : i->second; };
+        looks = std::make_shared<const Filter>(text("quick"), text("paint"));
+        if (!looks->ok()) return fail("样子的条件读不懂，请刷新面板再试");
+    }
     int shell = 0;
     unsigned long long at = 0, seen = 0;
     auto mark = a.find("mark");                              // 上次的进度：第几圈、圈里第几个星区、看过多少个星系
@@ -2077,13 +2193,20 @@ static std::string wreckSet(const Args &a) {
     if (bad.empty()) bad = proveWreck(sys, code >> 32 & 0xFF);
     if (!bad.empty()) return fail(bad);
     const int id = s.id;
+    gSweep.go(false);
     s = {};
-    s.id = id + 1, s.on = true, s.from = from, s.star = star;
+    s.id = id + 1, s.on = true, s.from = from, s.star = star, s.quick = looks != nullptr;
     walkFrom(s, code);
     if (marked) {                                            // 从上次那个星区重新走起，少量星系会再看一遍，但不会漏
-        s.resumed = true, s.systems = seen;
+        s.resumed = true, (s.quick ? s.zones : s.systems) = seen;
         if (shell) s.shell = shell, nextShell(s);
         s.at = std::min<size_t>(at, s.ring.size());
+        if (s.quick) s.far = s.light();
+    }
+    if (s.quick) {
+        Wants usual = star;
+        usual.reset(4);
+        gSweep.start(s, looks, star.none() || usual.any(), star.none() || star[4]);
     }
     return wreckState(a);
 }

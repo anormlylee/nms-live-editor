@@ -70,7 +70,8 @@ const Mask = (1n << 64n) - 1n
 class Dice {
   constructor(x) { const lo = x & 0xFFFFFFFFn, hi = x >> 32n; this.w = lo || 1n; this.c = hi ^ lo ^ ((lo >> 16n | lo << 16n) & 0xFFFFFFFFn) }
   next() { const t = this.w * 0x5A76F899n + this.c; this.w = t & 0xFFFFFFFFn; this.c = t >> 32n; return this.w }
-  seed() { let x = this.next(); x |= this.next() << 32n; x ^= x >> 33n; x = x * 0x64DD81482CBD31D7n & Mask; x ^= x >> 33n; x = x * 0xE36AA5C613612997n & Mask; return x ^ x >> 33n }
+  seed() { const lo = this.next(); return Dice.blend(lo, this.next()) }
+  static blend(lo, hi) { let x = BigInt(hi) << 32n | BigInt(lo); x ^= x >> 33n; x = x * 0x64DD81482CBD31D7n & Mask; x ^= x >> 33n; x = x * 0xE36AA5C613612997n & Mask; return x ^ x >> 33n }
 }
 function pick(list, seed, guides, out = new Set) {
   const d = new Dice(seed)
@@ -112,6 +113,98 @@ function paint(layers, seed, palettes) {
   }
   return out
 }
+// 颜色写成 #rrggbb
+const hex = c => '#' + c.slice(0, 3).map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')
+export const ORANGE = '#ec6928', BLACK = '#141414'
+// 看上去是什么颜色由盖在外面的涂装定：一号是亮橙，盖住底色；二号透出底色；三号是黑的，边上露出底色；四号有自己的颜色，边上露出底色。
+// 对照六十多张实际画出的图核对过。返回主色和副色，没有副色的是空的
+export function hues(coat) {
+  const at = n => coat.find(l => l.layer === n), base = at('BASE')?.colour ? hex(at('BASE').colour) : '', over = at('OVERLAY')
+  switch (/OVERLAY\.(\d)/i.exec(over?.file)?.[1]) {
+    case '1': return [ORANGE, '']
+    case '3': return [BLACK, base]
+    case '4': return [over.colour ? hex(over.colour) : base, base]
+    default: return [base, '']
+  }
+}
+export function hueOf(c) {   // 归到哪个色系
+  if (!c) return ''
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255), v = Math.max(r, g, b), d = v - Math.min(r, g, b), q = v ? d / v : 0
+  if (v < .2) return '黑'
+  if (q < .17) return v > .8 ? '白' : '灰'
+  const h = (v === r ? (g - b) / d + 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 % 360
+  return h > 20 && h < 62 && q < .45 && v > .8 ? '米' : h < 16 || h >= 340 ? '红' : h < 44 ? '橙' : h < 72 ? '黄' : h < 165 ? '绿' : h < 200 ? '青' : h < 232 ? '蓝' : h < 340 ? '紫' : '红'
+}
+// 上色的门道：用哪块调色板、64 格各是第几号颜色、一共哪些颜色、有哪几种涂装。和这里认识的不一样（游戏更新了）就返回 null，颜色只在找到以后再筛
+function tints(layers, palettes) {
+  const at = n => layers.find(l => l.name === n), base = at('BASE')?.list, over = at('OVERLAY')?.list, no = over?.map(t => /OVERLAY\.(\d)/i.exec(t.file)?.[1])
+  if (base?.length !== 1 || base[0].alt !== 0 || no?.join() !== '1,2,3,4' || layers.indexOf(at('OVERLAY')) !== 1 || layers.some(l => l.chance !== 1) || over.some(t => t.chance !== over[0].chance)) return null
+  const p = base[0].palette, from = 0x20 + p * 0x410; if (over[3].alt !== 1 || over[3].palette !== p || [0, 1, 2, 3, 4].indexOf(palettes.i(from + 0x400)) > 0) return null
+  const all = Array.from({ length: 64 }, (_, i) => hex([0, 4, 8].map(k => palettes.f(from + i * 16 + k)))), list = [...new Set(all)]
+  return { skip: p * 10, ids: all.map(c => list.indexOf(c)), list }
+}
+// 主色副色编成给模块的筛法（格式见 src/looks.h）和大约多少见；没选颜色时返回 null
+export function painter(paint, { main = [], trim = [] }) {
+  if (!paint || !main.length && !trim.length) return null
+  const m = c => !main.length || main.includes(c), t = c => !trim.length || trim.includes(c), all = 2n ** 64n - 1n, mask = f => paint.list.every(f) ? all : paint.list.reduce((n, c, i) => f(c) ? n | 1n << BigInt(i) : n, 0n)
+  const coats = [[m(ORANGE) && t('') ? all : 0n, all], [t('') ? mask(m) : 0n, all], [m(BLACK) ? mask(t) : 0n, all], [mask(t), mask(m)]], part = b => paint.ids.filter(i => b >> BigInt(i) & 1n).length / 64
+  return { code: [paint.skip, ...paint.ids, ...coats.flat().map(b => b.toString(16))].join('.'), rate: coats.reduce((n, [a, b]) => n + part(a) * part(b), 0) / coats.length }
+}
+// 随便试种子的快筛：和 src/looks.h 里的一样算法，用普通的数算，比大整数快几十倍。返回的函数一次试几个，碰上合条件的就停
+export function forger(code, paint) {
+  let V = 0, C = 0, at = 0
+  const step = () => { const x = (V & 65535) * 0x5A76F899 + C, y = (V >>> 16) * 0x5A76F899 + Math.floor(x / 65536); C = Math.floor(y / 65536); return V = ((y & 65535) << 16 | x & 65535) >>> 0 }
+  const sow = (lo, hi) => { V = lo || 1; C = (hi ^ lo ^ (lo >>> 16 | lo << 16)) >>> 0 }
+  const n = (code || '0').split('.').map(Number), table = () => Array.from({ length: n[at++] }, () => Array.from({ length: n[at++] }, () => { const v = n[at++]; return v < -1 ? { skip: 0, kids: Array.from({ length: -2 - v }, table) } : { dead: v === -1, skip: v, kids: [] } })), root = table()
+  const p = paint?.split('.'), ids = p?.slice(1, 65).map(Number), coats = p && Array.from({ length: (p.length - 65) / 2 }, (_, i) => [65, 66].map(k => { const b = BigInt('0x' + p[k + i * 2]); return ids.map(id => !!(b >> BigInt(id) & 1n)) }))   // 按格子记能不能用
+  function fits(list, lo, hi) {
+    sow(lo, hi); const later = []
+    for (const g of list) { const o = g[Math.floor(step() * g.length / 4294967296)]; if (o.dead) return false; for (let k = 2 * o.skip; k > 0; k--) step(); for (const k of o.kids) { const a = step(), b = step(); if (k.length) later.push(k, a, b) } }
+    for (let i = 0; i < later.length; i += 3) { const s = Dice.blend(later[i + 1], later[i + 2]); if (!fits(later[i], Number(s & 0xFFFFFFFFn), Number(s >> 32n))) return false }
+    return true
+  }
+  function tinted(lo, hi) {
+    sow(lo, hi); step(); step(); step(); const c = coats[Math.min(coats.length - 1, Math.floor(step() * coats.length / 4294967296))]; if (!c[0].includes(true) || !c[1].includes(true)) return false
+    sow(lo, hi); for (let k = +p[0]; k > 0; k--) step(); const slot = () => { const a = step(); return a >>> 29 << 3 | step() >>> 29 }
+    const a = slot(); if (!c[0][a]) return false; let b = slot(); while (ids[b] === ids[a]) b = b + 1 & 63; return c[1][b]
+  }
+  const s = crypto.getRandomValues(new Uint32Array(4)), roll = () => { const t = s[1] << 9, r = s[0] + s[3] >>> 0; s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]; s[2] ^= t; s[3] = s[3] << 11 | s[3] >>> 21; return r }
+  return many => { for (let k = 1; k <= many; k++) { const lo = roll(), hi = roll(); if (fits(root, lo, hi) && (!coats || tinted(lo, hi))) return { tries: k, seed: BigInt(hi) << 32n | BigInt(lo) } } return { tries: many } }
+}
+// 快速找用：把筛选条件编成给模块的筛法（格式见 src/looks.h）。只看抽中了哪些零件，宁可放宽也不漏，准确的筛选仍由 chooser 做。
+// 返回 code 和 rate（大约多少艘里合一艘的倒数）；没有能提前筛的条件时返回 null
+export function planner({ tree, shape }, { parts = [], looks = [] }) {
+  const picked = new Set(parts), under = o => o.kids.flat().some(k => picked.has(k.id) || under(k))
+  // 每个条件是一组零件，抽中其中任何一个就算过；各条件都要过
+  const asks = groups => groups.flatMap(g => {
+    const on = g.length > 1 ? g.filter(o => picked.has(o.id) || under(o)) : g, ids = on.map(o => o.id), many = g.length > 1
+    return [...many && on.length ? [ids] : [], ...on.flatMap(o => asks(o.kids).map(c => many ? [...c, ...ids.filter(id => id !== o.id)] : c))]
+  })
+  const wants = asks(tree)
+  for (const { every, opts } of looks) if (every) wants.push(...opts.filter(o => o.has).map(o => o.has)); else if (opts.every(o => o.has)) wants.push(opts.flatMap(o => o.has))
+  const holds = (o, c) => c.has(o.id) || o.kids.some(l => l.some(g => g.some(k => holds(k, c))))
+  // 一张表要过 list 里的条件。条件分散在几组里时不好提前判断，就放过去
+  function build(list, clauses) {
+    const mine = list.map(() => [])
+    for (const c of clauses) { const at = list.flatMap((g, i) => g.some(o => holds(o, c)) ? [i] : []); if (!at.length) return null; if (at.length === 1) mine[at[0]].push(c) }
+    let last = 0, rate = 1
+    const groups = list.map((g, i) => {
+      let sum = 0
+      const code = g.map(o => {
+        const open = mine[i].filter(c => !c.has(o.id)); if (open.some(c => !holds(o, c))) return '-1'
+        const each = o.kids.map(() => []); for (const c of open) { const at = o.kids.flatMap((l, k) => l.some(g => g.some(x => holds(x, c))) ? [k] : []); if (at.length === 1) each[at[0]].push(c) }
+        const below = o.kids.map((l, k) => build(l, each[k])); if (below.includes(null)) return '-1'
+        sum += below.reduce((n, b) => n * b.rate, 1)
+        return below.some(b => b.count) ? [-2 - below.length, ...below.map(b => b.code)].join('.') : '' + below.length
+      })
+      if (code.some(c => c === '-1' || c.startsWith('-'))) last = i + 1
+      rate *= sum / g.length; return [g.length, ...code].join('.')
+    })
+    return { count: last, rate, code: [last, ...groups.slice(0, last)].join('.') }
+  }
+  const plan = build(shape, wants.map(c => new Set(c)))
+  return plan ? plan.count ? { code: plan.code, rate: plan.rate } : null : { code: '', rate: 0 }
+}
 // 资源路径到游戏文件。失败时说明是哪个
 export async function get(p) { const r = await fetch('/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Object.assign(Error(await r.text() || '读不到 ' + p), { none: r.status === 404 }); return r.arrayBuffer() }
 // 只要最精细、有材质的网格；名字带 LOD1 以上的是远看用的粗模型
@@ -138,7 +231,9 @@ export async function designer(load = get) {
   const most = 1 + Math.max(0, ...layers.flatMap(l => l.list.map(t => t.palette)))   // 调色板依次抽，后面用不到的不必抽
   // tree：整棵零件树，一层是若干组，每组是互斥的几个选项，选项下面还有下一层
   const tree = L => L.map(l => l.map(o => ({ id: o.id, kids: [...o.kids, ...o.refs.map(r => guides.get(r) || [])].flatMap(tree) })))
-  return Object.assign(seed => { seed = BigInt.asUintN(64, seed); return { parts: pick(list, seed, p => guides.get(p)), coat: paint(layers, seed, colours(palettes, seed, most)) } }, { tree: tree(list) })
+  // shape：和 tree 一样是整棵树，但下层按掷种子的先后分成一张张表，空的也占一次，算到第几个随机数要靠它
+  const shape = L => L.map(l => l.map(o => ({ id: o.id, kids: [...o.kids, ...o.refs.map(r => guides.get(r) || [])].map(shape) })))
+  return Object.assign(seed => { seed = BigInt.asUintN(64, seed); return { parts: pick(list, seed, p => guides.get(p)), coat: paint(layers, seed, colours(palettes, seed, most)) } }, { tree: tree(list), shape: shape(list), paint: tints(layers, palettes) })
 }
 // 按零件筛选。picked 是点选的零件：同一组里选了几个就是任意一个；选了下层的零件，上面各层自然也要对。
 // 返回的函数接两个判断：这艘船看得见某零件吗、抽中了某零件但它是空的吗。只编译和点选有关的那几枝，几百万艘也筛得动
