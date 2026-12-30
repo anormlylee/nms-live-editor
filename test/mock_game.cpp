@@ -249,7 +249,6 @@ TkID<128> cGcRegionHotspots::GetHotpotSubstanceID(eLinkNetworkType n, eHotspotTy
 // 按编号现算的星球：普通星系是第 1 到 0x200 号（高度不是 2 的星区只到 60 号），紫色星系是 0x3E9 到 0x3ED 号，每个星系 4 颗
 // 行星生成分成若干步，每一步都要先换成那一步的种子，否则结果作废；各项结果由编号打乱得出，测试里用同一公式核对
 struct cTkClassPointer { void *p; uint32_t hash; bool own; ~cTkClassPointer() {} };
-static unsigned long kAvoid;
 struct cGcSolarSystemData { char raw[0x25E0]; X static cTkClassPointer ClassPointerCreate(); };
 struct cGcGalaxyVoxelAttributesData { X void SetDefaults(); }; struct cGcGalaxyStarAttributesData { X void SetDefaults(); };
 struct cGcGalaxyAttributesAtAddress { char raw[0x770]; }; struct cGcPlanetGenerationInputData { int index; char rest[0x54]; };
@@ -267,7 +266,8 @@ struct cGcPlanetGenerator {
 struct cGcWonderUtils {
     X static void GenerateSystemDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &);
     X static void GenerateSystemAndPlanetDataFromDiscovery(unsigned long const &, cGcSolarSystemData &, cGcGalaxyAttributesAtAddress &, int &, cGcPlanetGenerationWonderQuery &); };
-// 拦截机外观：定位点一步会用掉若干个随机数，多少由星系决定；要求在随机数串的第 10 个之后调用、列表事先清空、不碰游戏那份生成器
+// 拦截机外观：定位点一步会用掉若干个随机数，多少由星系决定；要求在随机数串的第 10 个之后调用、列表事先清空、不碰游戏那份生成器，
+// 行星数不含附加的，避让范围是这个星系全部行星（含附加的）的位置和一倍半半径
 struct cGcSolarSystemGenerator { struct GenerationData { void *a; cGcSolarSystemData *d; void *b; };
     X void GenerateLocators(GenerationData &); X void GenerateInfomap(GenerationData &); X void Generate(cTkSeed const &, cGcGalaxyAttributesAtAddress const &, GenerationData &); char raw[0x6D0]; };
 void cGcSolarSystemGenerator::GenerateInfomap(GenerationData &) { abort(); } void cGcSolarSystemGenerator::Generate(cTkSeed const &, cGcGalaxyAttributesAtAddress const &, GenerationData &) { abort(); }
@@ -275,7 +275,10 @@ static void roll(unsigned &w, unsigned &c, int n) { while (n--) { unsigned long 
 static void dice(unsigned long s, unsigned &w, unsigned &c) { unsigned lo = unsigned(s), hi = unsigned(s >> 32); w = lo > 1 ? lo : 1; c = hi ^ lo ^ (lo >> 16 | lo << 16); }
 static int spotsOf(unsigned long s) { return 50 + (unsigned(s) * 7u ^ unsigned(s >> 40)) % 900; }
 void cGcSolarSystemGenerator::GenerateLocators(GenerationData &g) { unsigned long s = *reinterpret_cast<unsigned long *>(g.d->raw + 0x2480); unsigned w, c, *r = reinterpret_cast<unsigned *>(raw + 0x510); dice(s, w, c); roll(w, c, 10);
-    if (raw == kSys + 0x523740 || r[0] != w || r[1] != c || *reinterpret_cast<int *>(raw + 0x504) || *reinterpret_cast<unsigned long *>(raw + 0x6B0) != s) abort();
+    if (raw == kSys + 0x523740 || r[0] != w || r[1] != c || *reinterpret_cast<int *>(raw + 0x504)) abort();
+    int all = 4, extra = *reinterpret_cast<int *>(g.d->raw + 0x2548); char *ball = *reinterpret_cast<char **>(raw + 0x6B8); static const float size[] = {195072, 147456, 96768, 23040, 784896};
+    if (extra != int(s >> 40) % 3 || *reinterpret_cast<int *>(g.d->raw + 0x2544) != all - extra || *reinterpret_cast<int *>(raw + 0x6B4) != all) abort();
+    for (int i = 0; i < all; i++, ball += 32) if (memcmp(ball, g.d->raw + 0x20C0 + i * 16, 16) || *reinterpret_cast<float *>(ball + 16) != size[*reinterpret_cast<int *>(g.d->raw + 0x2180 + i * 0x58 + 0x40)]) abort();
     roll(r[0], r[1], spotsOf(s)); *reinterpret_cast<int *>(raw + 0x504) = 40; }
 cTkClassPointer cGcSolarSystemData::ClassPointerCreate() { return {new cGcSolarSystemData{}, 1, true}; }
 void cGcGalaxyVoxelAttributesData::SetDefaults() {} void cGcGalaxyStarAttributesData::SetDefaults() {}
@@ -288,7 +291,8 @@ void cGcGalaxyAttributeGenerator::ClassifyVoxel(cGcGalacticVoxelCoordinate const
 void cGcGalaxyAttributeGenerator::ClassifyStarSystem(unsigned long ua, cGcGalaxyStarAttributesData &a) { *reinterpret_cast<int *>(reinterpret_cast<char *>(&a) + 0x6A0) = starOf(ua); }
 void cGcWonderUtils::GenerateSystemDataFromDiscovery(unsigned long const &ua, cGcSolarSystemData &d, cGcGalaxyAttributesAtAddress &a) {
     *reinterpret_cast<int *>(d.raw + 0x2544) = 4; *reinterpret_cast<int *>(a.raw + 0x750) = starOf(ua); *reinterpret_cast<int *>(d.raw + 0x2534) = mix(ua & 0xFFFFFFFFFFFFFul, 13) % 8;
-    *reinterpret_cast<unsigned long *>(d.raw + 0x2480) = ua & 0xFFFFFFFFFFFFFul; d.raw[0x2488] = 1; *reinterpret_cast<unsigned long *>(kSys + 0x523740 + 0x6B0) = kAvoid = ua & 0xFFFFFFFFFFFFFul;
+    *reinterpret_cast<unsigned long *>(d.raw + 0x2480) = ua & 0xFFFFFFFFFFFFFul; d.raw[0x2488] = 1; *reinterpret_cast<int *>(d.raw + 0x2548) = int((ua & 0xFFFFFFFFFFFFFul) >> 40) % 3;   // 简化版：行星数已含附加的，不填避让范围
+    for (int i = 0; i < 16; i++) *reinterpret_cast<float *>(d.raw + 0x20C0 + i * 4) = float(mix(ua, 40 + i) % 1000000);
     for (int i = 0; i < 4; i++) { unsigned long me = (ua & 0xFFFFFFFFFFFFFul) | (unsigned long)(i + 1) << 52; char *in = d.raw + 0x2180 + i * 0x58; *reinterpret_cast<int *>(in) = i; *reinterpret_cast<unsigned long *>(in + 0x20) = me * 3; in[0x28] = 1;
         *reinterpret_cast<int *>(in + 0x30) = starOf(ua) == 4 && i == 0 ? 14 : mix(me, 1) % 8; *reinterpret_cast<int *>(in + 0x34) = 1 + mix(me, 2) % 27; *reinterpret_cast<int *>(in + 0x40) = mix(me, 3) % 4; *reinterpret_cast<int *>(in + 0x48) = starOf(ua); in[0x4D] = mix(me, 4) % 4 == 0; } }
 void cGcPlanetData::SetDefaults() { memset(raw, 0, sizeof raw); }

@@ -1841,7 +1841,7 @@ static struct {
 } W;
 static std::string gWreckProblem = "还没检查";   // 非空时只停用找拦截机
 static const int kStars = 0x523740, kStarsSize = 0x6D0;      // 星系生成器
-enum { gSpots = 0x500, gSpotCount = 0x504, gStarDice = 0x510, dSeed = 0x2480, dSeeded = 0x2488, dWreck = 0x2490, dWrecked = 0x2498, dRace = 0x2534 };
+enum { gSpots = 0x500, gSpotCount = 0x504, gStarDice = 0x510, gBallCount = 0x6B4, gBalls = 0x6B8, dPlaces = 0x20C0, dExtra = 0x2548, dSeed = 0x2480, dSeeded = 0x2488, dWreck = 0x2490, dWrecked = 0x2498, dRace = 0x2534 };
 static const int kNoRace = 7;                                // 无人星系
 static const int kDiceBefore = 6 + 4;                        // 空间站、天空
 static const int kDiceAfter = 3 + 2 * (21 + 21);             // 商船间隔；21 艘来往飞船和 21 艘固定飞船，每艘两个
@@ -1864,6 +1864,10 @@ static void checkWreck() {
     need(reinterpret_cast<void *>(F.describe), 0xC4, 0x91000000 | (kStars & 0xFFF) << 10 | 8 << 5, "生成器");
     need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xB9400000 | gSpotCount / 4 << 10 | 20 << 5 | 1, "定位点");
     need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xF9000000 | gStarDice / 8 << 10 | 20 << 5 | 8, "随机数");
+    need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xB9400000 | kPlanets / 4 << 10 | 8 << 5 | 9, "定位点的行星数");
+    need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xB9400000 | gBallCount / 4 << 10 | 20 << 5 | 9, "避让范围");
+    need(reinterpret_cast<void *>(W.locators), 0xBF8, 0xF9400000 | gBalls / 8 << 10 | 20 << 5 | 8, "避让范围");
+    need(W.make, 0x1500, 0xB9400000 | dExtra / 4 << 10 | 8 << 5 | 10, "附加行星数");
     need(W.rocks, 0x44, strWord(9, 0, gStarDice), "随机数的起点");
     need(W.make, 0x1500, 0xF9000000 | dWreck / 8 << 10 | 9 << 5 | 8, "外观种子");
     need(W.race, 0xAC, 0xB9400000 | dRace / 4 << 10 | 8 << 5 | 8, "种族");
@@ -1891,7 +1895,9 @@ struct Dice {   // 游戏的随机数
         return v ^ v >> 33;
     }
 };
-// 要紧接在 describe 之后调用：避让行星的范围是它顺带算在生成器里的，只读不改
+// 要紧接在 describe 之后调用。它是游戏的简化版生成，和完整生成有两处不同，这里补成完整生成走到这一步时的样子：
+// 行星数已经加上了附加行星，而定位点只按原有的算；避让行星的范围没有填，生成器里留着的是玩家所在星系的
+static const float kBall[5] = {195072, 147456, 96768, 23040, 784896};   // 各种大小的行星要避让的半径，是行星半径的一倍半
 static Dice afterSpots(char *sys, char *data) {
     alignas(16) static char stars[kStarsSize];
     static char spots[16];                                   // 定位点列表是自己的，反复使用，不碰游戏那份
@@ -1901,8 +1907,14 @@ static Dice afterSpots(char *sys, char *data) {
     Dice d(peek<uint64_t>(data, dSeed));
     d.skip(kDiceBefore);
     peek<uint32_t>(stars, gStarDice) = d.value, peek<uint32_t>(stars, gStarDice + 4) = d.carry;
+    alignas(16) static struct { float at[4], size, gap[3]; } balls[8];
+    const int planets = peek<int>(data, kPlanets), extra = std::clamp(peek<int>(data, dExtra), 0, planets);
+    for (int i = 0; i < planets; i++) memcpy(balls[i].at, data + dPlaces + i * 16, 16), balls[i].size = kBall[std::clamp(peek<int>(data, kInputs + i * kInputSize + 0x40), 0, 4)];
+    peek<int>(stars, gBallCount) = planets, peek<void *>(stars, gBalls) = balls;
     void *job[3] = {nullptr, data, nullptr};
+    peek<int>(data, kPlanets) = planets - extra;
     W.locators(stars, job);
+    peek<int>(data, kPlanets) = planets;
     memcpy(spots, stars + gSpots, sizeof spots);
     return {peek<uint32_t>(stars, gStarDice), peek<uint32_t>(stars, gStarDice + 4)};
 }
@@ -1921,11 +1933,21 @@ static struct : Walk {
 
 static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
 
-// 拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
+// 先算三个早已核对过的星系，再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
 static std::string proveWreck(char *sys) {
     const uint64_t here = H.system(sys) & 0xFFFFFFFFFFFFFull;
     if (peek<uint8_t>(sys, dSeeded) != 1 || peek<uint8_t>(sys, dWrecked) != 1 || peek<uint64_t>(sys, dSeed) != here) return "读不到当前星系的外观种子，请换个星系再试";
     std::string problem;
+    static const uint64_t known[][2] = {{0x08B0000809D0C, 0xB607D156408EFA6F}, {0x1AD00FE801D0E, 0x1F458792BC70744A}, {0x18300FF801D09, 0x8963864A0216282E}};
+    if (!getenv("NMS_LIVE_MOCK"))
+        for (auto &k : known) {
+            char *data = describe(k[0], problem);
+            if (!data) return problem;
+            const uint64_t got = afterSpots(sys, data).skip(kDiceAfter).seed();
+            if (got == k[1]) continue;
+            say("拦截机外观对不上：已知星系 %013llX，应为 %016llX，算成 %016llX", static_cast<unsigned long long>(k[0]), static_cast<unsigned long long>(k[1]), static_cast<unsigned long long>(got));
+            return "算出的外观与已知的答案对不上，可能是游戏更新了，已停止";
+        }
     char *data = describe(here, problem);
     if (!data) return problem;
     const Dice d = afterSpots(sys, data);
