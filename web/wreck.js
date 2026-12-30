@@ -1,4 +1,4 @@
-// 在后台算拦截机的外观：给一批种子，回每艘的零件名、主色、点缀色。读不到游戏文件时回 lost，内容是原因
+// 在后台算拦截机的外观：给一批种子，回每艘看得见的零件名、主色、点缀色、抽中了但没有模型的零件名；给 sample 就随便抽那么多艘，用来估算一种样子有多少见。读不到游戏文件时回 lost，内容是原因
 import { designer, solid } from './nms.js'
 const ready = Promise.all([designer(), solid()])
 // 看上去是什么颜色由盖在外面的涂装定：一号是橙的，三号是黑的，二号透出底色，四号有自己的颜色。对照六十多张实际画出的图核对过
@@ -14,5 +14,5 @@ export function hues(coat) {
 onmessage = async ({ data }) => {
   let design, real
   try { [design, real] = await ready } catch (e) { return postMessage({ id: data.id, from: data.from, lost: e.message }) }
-  postMessage({ id: data.id, from: data.from, looks: data.seeds.map(s => { const d = design(BigInt('0x' + s)); return [[...real(d.parts)], ...hues(d.coat)] }) })
+  postMessage({ id: data.id, from: data.from, sample: data.sample, looks: (data.seeds || Array.from({ length: data.sample }, (_, i) => (BigInt(i + 1) * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn).toString(16))).map(s => { const d = design(BigInt('0x' + s)), r = real(d.parts); return [[...r], ...hues(d.coat), [...d.parts].filter(p => !r.has(p))] }) })
 }

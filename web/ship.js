@@ -9,6 +9,8 @@ const flight = memo(async () => pose(await bin('MODELS/COMMON/SPACECRAFT/SENTINE
 const plans = memo(() => designer()), solids = memo(() => solid()), design = memo(async seed => (await plans())(BigInt('0x' + seed)))
 
 export const ready = () => plans()   // 能读到游戏文件就算备好了
+// 整棵零件树；empty 说明哪些选项是空的
+export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id) } }
 
 // 选中的零件对应哪些网格。only 给了就只留这些零件上的
 async function pieces(parts, flying, only) {
@@ -117,14 +119,15 @@ precision highp float; uniform sampler2D c; out vec4 o; void main(){ o=textureLo
   async function prepare(seed, { flying = false, only = null } = {}) {
     const d = await design(seed), list = await pieces(d.parts, flying, only), coat = n => d.coat.find(c => c.layer === n), lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9], draws = []
     const coats = only ? null : await Promise.all(['BASE', 'OVERLAY', 'FIXED'].map(n => layer(coat(n))))
+    const solo = only && !list.some(l => l.mat.kind !== 19), grey = only?.some(n => /_BLACK/.test(n)) ? .2 : only?.some(n => /_WHITE/.test(n)) ? .85 : .6   // 机身光斑只有光，没有实体
     for (const l of list) {
       const map = l.mat.maps.gDiffuseMap, hull = /SENTINELPROC/i.test(map || ''), glow = l.mat.kind === 19
-      if (only && glow) continue
+      if (only && glow && !solo) continue
       l.n.of = l.m; const q = mesh(l.n), bone = new Float32Array(16 * Math.max(1, q.bones.length)), put = (i, M) => { for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) bone[i * 16 + c * 4 + r] = M[r * 4 + c]; bone[i * 16 + 15] = 1 }
       if (q.bones.length > BONES) throw Error('骨骼太多 ' + l.n.name)
       const at = q.bones.map(b => l.bones[b] ? mul(l.bones[b], l.m.unbind[b]) : l.M); at.length ? at.forEach((M, i) => put(i, M)) : put(0, l.M)
       q.boxes.forEach((box, i) => { for (let c = 0; c < 8; c++) { const M = at[i] || l.M, p = [0, 1, 2].map(k => box[c >> k & 1 ? k + 3 : k]); for (let k = 0; k < 3; k++) { const v = M[k * 4] * p[0] + M[k * 4 + 1] * p[1] + M[k * 4 + 2] * p[2] + M[k * 4 + 3]; lo[k] = Math.min(lo[k], v); hi[k] = Math.max(hi[k], v) } } })
-      draws.push({ q, bone, skinned: at.length ? 1 : 0, glow, mode: only ? 3 : hull ? 0 : map ? 1 : l.mat.kind === 18 ? 2 : 3, colour: only ? l.mat.kind === 18 ? [.9, .9, .9, 1] : [.6, .6, .6, 1] : l.mat.num.gMaterialColourVec4 || [1, 1, 1, 1], tex: map && !hull && !only ? await maybe(map) : null })
+      draws.push({ q, bone, skinned: at.length ? 1 : 0, glow, mode: only && !solo ? 3 : hull ? 0 : map ? 1 : l.mat.kind === 18 ? 2 : 3, colour: only && !solo ? l.mat.kind === 18 ? [.9, .9, .9, 1] : [grey, grey, grey, 1] : l.mat.num.gMaterialColourVec4 || [1, 1, 1, 1], tex: map && !hull && (!only || solo) ? await maybe(map) : null })
     }
     if (!draws.length) throw Error('这艘船没有可画的零件')
     return { draws, coats, mid: lo.map((v, i) => (v + hi[i]) / 2), size: Math.hypot(...lo.map((v, i) => hi[i] - v)), parts: d.parts }
@@ -149,7 +152,7 @@ precision highp float; uniform sampler2D c; out vec4 o; void main(){ o=textureLo
     }
     gl.bindVertexArray(null); const g = to.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(canvas, 0, 0); return gl.getError()
   }
-  return { prepare, draw, find: async name => { const [d, real] = await Promise.all([plans(), solids()]); for (let i = 1n; i < 4000n; i++) { const s = i * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn; if (real(d(s).parts).has(name)) return s.toString(16).padStart(16, '0') } throw Error('没有带 ' + name + ' 的船') } }
+  return { prepare, draw, find: async name => { const [d, real] = await Promise.all([plans(), solids()]); for (let i = 1n; i < 4000n; i++) { const s = i * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn; const p = d(s).parts; if ((real.seen.has(name) ? real(p) : p).has(name)) return s.toString(16).padStart(16, '0') } throw Error('没有带 ' + name + ' 的船') } }
 })
 
 const shoot = async (ship, look, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; (await stage()).draw(await ship, c, look); return new Promise((ok, no) => c.toBlob(b => b ? ok(URL.createObjectURL(b)) : no(Error('画不出来')))) }

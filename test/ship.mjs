@@ -15,6 +15,22 @@ for (const [seed, parts, coat] of KNOWN) {
 }
 let bare = 0, both = 0; for (let i = 1n; i <= 500n; i++) { const p = real(design(i * 0x9E3779B97F4A7C15n).parts); bare += !['_WINGS_V', '_WINGS_H', '_WINGS_B'].some(w => p.has(w)); both += p.has('_CARRIAGE_A') && p.has('_CARRIAGE_B') }
 ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80 && !both, [bare, both].join())
+// 面板上“全部零件”的筛选：直接取面板里的那几段代码来试。单独选中每一项，筛出来的应当正是抽中了它的船
+{
+  const page = await (await fetch(process.argv[2] + '/')).text(), names = page.slice(page.indexOf('const PART={}'), page.indexOf('let partTree=')), rule = page.match(/^const (partFits|wantsNone)=.*$/mg).join('\n')
+  const { PART, partFits, hunt } = new Function('partEmpty', names + '\nconst hunt={parts:[]}\n' + rule + '\nreturn{PART,partFits,hunt}')(id => !real.seen.has(id)), ships = [], odd = [], plain = []; let count = 0
+  for (let i = 1n; i <= 3000n; i++) { const all = design(i * 0x9E3779B97F4A7C15n).parts, p = real(all); ships.push({ all, parts: [...p], bare: [...all].filter(x => !p.has(x)) }) }
+  ;(function walk(groups, above) {
+    for (const g of groups) for (const o of g) {
+      if (g.length > 1) {
+        count++; if (PART[g[0].id]?.[1].length !== g.length) plain.push(o.id); hunt.parts = [...above, o.id]
+        const want = ships.filter(s => real.seen.has(o.id) ? s.parts.includes(o.id) : s.all.has(o.id)), got = ships.filter(s => partFits(s, design.tree)); if (!want.length || got.length !== want.length || got.some((s, i) => s !== want[i])) odd.push(`${o.id} ${got.length}/${want.length}`)
+      }
+      walk(o.kids, g.length > 1 ? [...above, o.id] : above)
+    }
+  })(design.tree, [])
+  ok(`${count} 个零件选项都筛得对`, count >= 268 && !odd.length, odd.join()); ok('零件选项都有中文名', !plain.length, plain.join())
+}
 const read = async p => new Bin(await get(p)), model = async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) }
 const take = await read('MODELS/COMMON/SPACECRAFT/SENTINELSHIP/ANIMS/SENTINELTAKEOFF.ANIM.MBIN'), first = pose(take, 0), last = pose(take, -1)
 for (const p of [HULL + '.SCENE.MBIN', HULL.replace(/[^/]+$/, 'PARTS/WINGSB.SCENE.MBIN')]) {

@@ -125,7 +125,8 @@ export async function solid(load = get) {
     for (const l of leaves(scene(new Bin(await load(path))), unit, above)) if (drawn(l.n)) ways.set(l.parts.join(), l.parts); else if (l.n.type === 'REFERENCE' && /WINGSB/i.test(l.n.at.SCENEGRAPH)) more.push([l.n.at.SCENEGRAPH, l.parts])
     for (const m of more) await walk(...m)
   })(HULL + '.SCENE.MBIN', [])
-  return parts => new Set([...ways.values()].filter(w => w.every(p => parts.has(p))).flat())
+  // seen：哪些零件有模型，不在里面的就是“没有这个零件”一类的空选项
+  return Object.assign(parts => new Set([...ways.values()].filter(w => w.every(p => parts.has(p))).flat()), { seen: new Set([...ways.values()].flat()) })
 }
 // 拦截机的零件表、涂装表和调色板；返回的函数按外观种子算出选了哪些零件、每层涂装用哪张贴图和什么颜色
 export async function designer(load = get) {
@@ -135,5 +136,7 @@ export async function designer(load = get) {
   // 引用的子模型里只有箱式机翼自己还要再选零件，其余（引擎的火焰）没有零件表
   await Promise.all([...refs].filter(r => /WINGSB/i.test(r)).map(async r => guides.set(r, descriptor(await read(r.replace(/SCENE\.MBIN$/i, 'DESCRIPTOR.MBIN'))))))
   const most = 1 + Math.max(0, ...layers.flatMap(l => l.list.map(t => t.palette)))   // 调色板依次抽，后面用不到的不必抽
-  return seed => { seed = BigInt.asUintN(64, seed); return { parts: pick(list, seed, p => guides.get(p)), coat: paint(layers, seed, colours(palettes, seed, most)) } }
+  // tree：整棵零件树，一层是若干组，每组是互斥的几个选项，选项下面还有下一层
+  const tree = L => L.map(l => l.map(o => ({ id: o.id, kids: [...o.kids, ...o.refs.map(r => guides.get(r) || [])].flatMap(tree) })))
+  return Object.assign(seed => { seed = BigInt.asUintN(64, seed); return { parts: pick(list, seed, p => guides.get(p)), coat: paint(layers, seed, colours(palettes, seed, most)) } }, { tree: tree(list) })
 }
