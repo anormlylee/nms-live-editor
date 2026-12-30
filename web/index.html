@@ -542,8 +542,11 @@ const HUES=[['白','#eef3fa'],['灰','#8b8f98'],['黑','#17191d'],['米','#f0dcb
 const WINGS=['_WINGS_V','_WINGS_H','_WINGS_B']
 const LOOK=[
   ['wing','机翼',[['竖翼',['_WINGS_V']],['横翼',['_WINGS_H']],['箱式',['_WINGS_B']],['没有机翼',[]]]],
-  ['tall','竖翼的样子',[['上翼反折',['_WINGSO_OFLIP']],['上翼张开',['_WINGSO_OTOP']],['上翼合拢',['_WINGSO_CTOP']],['下翼张开',['_WINGSU_OBOT']],['下翼合拢',['_WINGSU_CBOT']],['下面是腿',['_WINGSU_LEGS']]],'竖翼'],
-  ['flat','横翼的样子',[['整片张开',['_WINGS1_O']],['整片合拢',['_WINGS1_C']],['上层张开',['_WINGS1C_OPENTOP','_WINGS1H_OTOP']],['上层合拢',['_WINGS1B_CLOSEDTOP','_WINGS1H_CTOP']],['下层张开',['_WINGS1_OBOT','_WINGS1H_OPENBOT']],['下层合拢',['_WINGS1_CBOT','_WINGS1H_CLOSEDBOT']]],'横翼'],
+  ['tall','竖翼上层',[['上翼反折',['_WINGSO_OFLIP']],['上翼张开',['_WINGSO_OTOP']],['上翼合拢',['_WINGSO_CTOP']]],'竖翼'],
+  ['low','竖翼下层',[['下翼张开',['_WINGSU_OBOT']],['下翼合拢',['_WINGSU_CBOT']],['下面是腿',['_WINGSU_LEGS']]],'竖翼'],
+  ['flat','横翼整片（上下两层一样）',[['整片张开',['_WINGS1_O']],['整片合拢',['_WINGS1_C']]],'横翼'],
+  ['flatTop','横翼上层（上下两层不一样时）',[['上层张开',['_WINGS1C_OPENTOP','_WINGS1H_OTOP']],['上层合拢',['_WINGS1B_CLOSEDTOP','_WINGS1H_CTOP']]],'横翼'],
+  ['flatLow','横翼下层（上下两层不一样时）',[['下层张开',['_WINGS1_OBOT','_WINGS1H_OPENBOT']],['下层合拢',['_WINGS1_CBOT','_WINGS1H_CLOSEDBOT']]],'横翼'],
   ['box','箱式的样子',[['封闭箱体',['_CARRIAGE_A']],['敞开箱体',['_CARRIAGE_B']]],'箱式'],
   ['nose','机头',[['带护鼻',['_AFRONT_SNOUT2']],['带獠牙',['_TEETH_A','_TEETH_B','_TEETH_C','_TEETH_D']],['都没有',[]]]],
   ['pit','座舱',[['座舱 1',['_PIT_A']],['座舱 2',['_PIT_B']],['座舱 3',['_PIT_C']]]],
@@ -578,15 +581,27 @@ const partName=(group,o)=>PART[group[0].id]?.[1][group.indexOf(o)]||`第 ${group
 let partTree=null,partEmpty=null
 let hunt={away:false,from:'',enough:50,star:[],hue:[],deep:false,parts:[]},wreck=null,wrecks=[],wreckSeen=0,wreckMatched=0,wreckSifting=false,wreckTurn=0,wreckOdds=null,wreckPage=300,wreckLast=null,wreckSaved=0,wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null
 try{hunt={...hunt,...JSON.parse(localStorage.wreck||'{}')};wreckLast=JSON.parse(localStorage.wreckLast||'null')}catch{}
+for(const[key,,opts]of LOOK)for(const[from,to]of[['tall','low'],['flat','flatTop'],['flat','flatLow']])if(key===to){   // 以前上下层混在一类里，把选过的挪到各自的类
+  const mine=(hunt[from]||[]).filter(t=>opts.some(o=>o[0]===t));if(mine.length){hunt[to]=[...hunt[to]||[],...mine];hunt[from]=hunt[from].filter(t=>!mine.includes(t))}}
 wreckGoal=hunt.enough
 const saveHunt=()=>{try{localStorage.wreck=JSON.stringify(hunt)}catch{}}
 const has=(w,names)=>names.some(n=>w.parts.includes(n))
 const shows=([,,,need])=>!need||!hunt.wing?.length||hunt.wing.includes(need)
 // 筛选在后台做（wreck.js）：把条件整理好交过去，它只回合条件的船。换了条件也是它重新筛已经找到的
 function sift(){
-  const looks=LOOK.filter(row=>shows(row)&&row[2].some(o=>hunt[row[0]]?.includes(o[0]))).map(([key,,opts,,every])=>({every:!!every,opts:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?{has:o[1]}:{none:opts.flatMap(v=>v[1])})}))
+  const rows=LOOK.filter(row=>shows(row)&&row[2].some(o=>hunt[row[0]]?.includes(o[0]))),looks=rows.map(([key,,opts,,every])=>({every:!!every,opts:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?{has:o[1]}:{none:opts.flatMap(v=>v[1])})}))
+  // 每一类要求各写一条，一艘都不符合时，后台逐对检查是哪两类互相矛盾
+  const each=[...hunt.hue.length?[{name:'主色'+hunt.hue.join('或'),hue:hunt.hue}]:[],...rows.map(([key,label,opts],i)=>({name:opts.filter(o=>hunt[key].includes(o[0])).map(o=>o[1].length?o[0]:label+'：'+o[0]).join('或'),looks:[looks[i]]})),...partAsks(partTree||[])]
   wreckTurn++;wrecks=[];wreckMatched=0;wreckSifting=wreckSeen>0;wreckOdds=null
-  wreckRunner().postMessage({turn:wreckTurn,rule:{star:hunt.star,hue:hunt.hue,parts:hunt.parts,looks}});askShips()
+  wreckRunner().postMessage({turn:wreckTurn,rule:{star:hunt.star,hue:hunt.hue,parts:hunt.parts,looks},each});askShips()
+}
+// 部件树里点选的，拆成一条条互相独立的要求：同一组里选了几枝的算一条
+function partAsks(groups,above=''){
+  return groups.flatMap(g=>{
+    const on=g.filter(o=>hunt.parts.includes(o.id)||pickedIn(o)),many=g.length>1;if(!on.length)return[]
+    const title=many?above+(PART[g[0].id]?.[0]||'零件')+'：':''
+    if(on.length>1)return[{name:title+on.map(o=>partName(g,o)).join('或'),parts:hunt.parts.filter(id=>on.some(o=>partsIn(o).includes(id)))}]
+    const kids=partAsks(on[0].kids,many?above+partName(g,on[0])+' › ':above);return kids.length?kids:[{name:title+partName(g,on[0]),parts:[on[0].id]}]})
 }
 const wreckWant=()=>wreckGoal||Infinity,listed=()=>wrecks.slice(0,Math.min(wreckWant(),wreckPage))   // 只列要的艘数，多出来的留给“再找”；一次先画三百艘，往下翻再接着画
 const askShips=()=>wreckRunner().postMessage({want:Math.min(wreckWant(),Math.max(1000,wreckPage))})
@@ -716,7 +731,7 @@ function showChosen(){
   const box=$('wreckOdds'),again=()=>{saveHunt();$('main').shown='';sifted()},list=[...hunt.hue.map(h=>['主色'+h,()=>{hunt.hue=hunt.hue.filter(v=>v!==h)}]),...LOOK.filter(shows).flatMap(([k,label,opts])=>opts.filter(o=>hunt[k]?.includes(o[0])).map(o=>[o[1].length?o[0]:label+'：'+o[0],()=>{hunt[k]=hunt[k].filter(v=>v!==o[0])}]))]
   ;(function walk(groups,above){for(const g of groups)for(const o of g){const many=g.length>1,name=many?partName(g,o):'';if(many&&hunt.parts.includes(o.id))list.push([above+(PART[g[0].id]?.[0]||'零件')+'：'+name,()=>{hunt.parts=hunt.parts.filter(id=>id!==o.id)}]);walk(o.kids,many?above+name+' › ':above)}})(partTree||[],'')
   if(!list.length)return box.replaceChildren()
-  const n=wreckOdds?.odds,say=n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:'随便抽了一万艘，没有一艘符合：要么极少见，要么几样互相矛盾。'
+  const n=wreckOdds?.odds,say=n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:'随便抽了一万艘，没有一艘符合。没发现哪两项互相矛盾，多半是极少见，可以去掉一两个最细的条件。'
   box.replaceChildren(el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，点一下去掉'}),...list.map(([t,off])=>el('button',{textContent:t+' ×',onclick(){off();again()}}))),el('p',{className:n===0?'warn':'empty',textContent:say}))
 }
 function sifted(){if(wreck)wreck.full=false;wreckPage=300;sift();if($('wreckOdds'))showChosen();drawWreck();drawShip()}

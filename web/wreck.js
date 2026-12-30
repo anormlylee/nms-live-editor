@@ -1,6 +1,6 @@
 // 在后台算拦截机的外观、存下找到的每一艘、按条件筛。页面只收合条件的那几艘，所以找几百万艘也不会卡
-// 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
-// 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘；lost 读不到游戏文件的原因；beat 该取下一批了
+// 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件，each 把它拆成一条条；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
+// 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘，clash 是哪两条要求互相矛盾；lost 读不到游戏文件的原因；beat 该取下一批了
 import { chooser, designer, solid } from './nms.js'
 const ready = Promise.all([designer(), solid()])
 // 看上去是什么颜色由盖在外面的涂装定：一号是橙的，三号是黑的，二号透出底色，四号有自己的颜色。对照六十多张实际画出的图核对过
@@ -29,7 +29,7 @@ function look(seed) { const d = design(seed), r = real(d.parts), [main, trim] = 
 // 每艘存成几个定长的数，按六万多艘一块。样子最多记两百万艘（约 160 兆），再后面的要重新筛时现算
 const BLOCK = 65536, WIDE = 10, LOOKS = 2000000, names = new Map
 const bitOf = n => names.get(n) ?? (names.set(n, names.size), names.size - 1)
-let id = -1, count = 0, blocks = [], hits = [], scan = 0, sent = 0, want = 0, rule = null, test = null, turn = 0, olds = null, sample = [], pumping = false, beat = 0
+let id = -1, count = 0, blocks = [], hits = [], scan = 0, sent = 0, want = 0, rule = null, test = null, each = [], turn = 0, olds = null, sample = [], pumping = false, beat = 0
 function put([code, far, seed, star, on]) {
   if (olds?.has(code)) return                                // 接着上次找时，开头会有几艘重复
   const n = count++, at = n % BLOCK
@@ -45,7 +45,7 @@ function ship(n) {   // 还原成页面用的样子
   return plain ? { ...w, parts: null } : { ...w, ...look(b.seed[at]) }
 }
 // 一艘船合不合条件。rule：star 恒星颜色，hue 主色，parts 点选的零件，looks 常用样子（every 要全有；has 有其中一个零件，none 一个都没有）
-const passes = (hue, has, bare) => (!rule.hue.length || rule.hue.includes(hue)) && (!rule.parts.length || test(has, bare)) && rule.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
+const passes = (hue, has, bare, r = rule, t = test) => (!r.hue.length || r.hue.includes(hue)) && (!r.parts.length || t(has, bare)) && r.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
 function fits(n) {
   const b = blocks[n / BLOCK | 0], at = n % BLOCK
   if (rule.star.length && !rule.star.includes(b.star[at])) return false
@@ -64,13 +64,20 @@ function pump() {   // 筛一小会儿就让一让，免得耽误取下一批
   tell(); if (scan < count) again()
 }
 function again() { if (!pumping) { pumping = true; setTimeout(pump) } }
-const odds = () => { if (rule && sample.length) postMessage({ turn, odds: sample.filter(l => passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p))).length, of: sample.length }) }
+const compile = parts => design && chooser(design.tree, p => !real.seen.has(p), new Set(parts)), meets = (l, r, t) => passes(l.hue, p => l.parts.includes(p), p => l.bare.includes(p), r, t)
+// 样品里一艘都没有时，看是不是有两条要求从不同时出现。按各自的多少本该碰上十艘以上却一艘没有，才算矛盾，免得把少见说成矛盾
+function clashes() {
+  const own = each.map(e => { const r = { hue: [], parts: [], looks: [], ...e }, t = compile(r.parts); return sample.map(l => meets(l, r, t)) }), many = own.map(o => o.filter(Boolean).length), out = []
+  for (let i = 0; i < own.length; i++) for (let j = i + 1; j < own.length; j++) if (many[i] * many[j] >= 10 * sample.length && !own[i].some((v, k) => v && own[j][k])) out.push([each[i].name, each[j].name])
+  return out
+}
+const odds = () => { if (!rule || !sample.length) return; const n = sample.filter(l => meets(l, rule, test)).length; postMessage({ turn, odds: n, of: sample.length, clash: n ? [] : clashes() }) }
 // 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会
 globalThis.onmessage = async ({ data }) => {
   if ('beat' in data) { clearInterval(beat); beat = data.beat ? setInterval(() => postMessage({ beat: true }), 300) : 0; return }
   await loading                                              // 等着的消息按先后继续，次序不会乱
   if ('want' in data) { want = data.want; if (rule) tell() }
-  if (data.rule) { rule = data.rule; turn = data.turn; test = design && chooser(design.tree, p => !real.seen.has(p), new Set(rule.parts)); hits = []; scan = sent = 0; odds(); again() }
+  if (data.rule) { rule = data.rule; turn = data.turn; each = data.each || []; test = compile(rule.parts); hits = []; scan = sent = 0; odds(); again() }
   if ('start' in data) { id = data.start; count = scan = sent = 0; blocks = []; hits = []; olds = null; const old = data.hits || []; old.forEach(put); olds = old.length ? new Set(old.map(w => w[0])) : null; again() }
   if (data.add && data.id === id) { data.add.forEach(put); postMessage({ id, stored: true }); again() }
   if (data.sample && design) { sample = Array.from({ length: data.sample }, (_, i) => look(BigInt.asUintN(64, BigInt(i + 1) * 0x9E3779B97F4A7C15n))); odds() }
