@@ -11,7 +11,10 @@ export function hues(coat) {
     default: return [base, null]
   }
 }
+// 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会
+let beat = 0
 onmessage = async ({ data }) => {
+  if ('beat' in data) { clearInterval(beat); beat = data.beat ? setInterval(() => postMessage({ beat: true }), 300) : 0; return }
   let design, real
   try { [design, real] = await ready } catch (e) { return postMessage({ id: data.id, from: data.from, lost: e.message }) }
   postMessage({ id: data.id, from: data.from, sample: data.sample, looks: (data.seeds || Array.from({ length: data.sample }, (_, i) => (BigInt(i + 1) * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn).toString(16))).map(s => { const d = design(BigInt('0x' + s)), r = real(d.parts); return [[...r], ...hues(d.coat), [...d.parts].filter(p => !r.has(p))] }) })

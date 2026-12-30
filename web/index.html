@@ -583,7 +583,7 @@ part('ENGINEFLAME_1 ENGINEFLAME_1B','机身光斑',...many('光斑',7));part('AS
 part('SKIRTWINGS_NULL','机身两侧','没有','有裙板或尖翼');part('ENGINE_NULL2','尾部大引擎','没有','有大引擎');part('BODYA_NULL','引擎外罩','没有','有外罩')
 const partName=(group,o)=>PART[group[0].id]?.[1][group.indexOf(o)]||`第 ${group.indexOf(o)+1} 种`
 let partTree=null,partEmpty=null,looksSample=null   // 零件树；随便抽的一批船，用来估算一种样子有多少见
-let hunt={away:false,from:'',enough:50,star:[],hue:[],deep:false,parts:[]},wreck=null,wrecks=[],wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null
+let hunt={away:false,from:'',enough:50,star:[],hue:[],deep:false,parts:[]},wreck=null,wrecks=[],wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null
 try{hunt={...hunt,...JSON.parse(localStorage.wreck||'{}')}}catch{}
 wreckGoal=hunt.enough
 const saveHunt=()=>{try{localStorage.wreck=JSON.stringify(hunt)}catch{}}
@@ -606,7 +606,10 @@ function looksRight(w){
     const one=o=>o[1].length?has(w,o[1]):!opts.some(v=>v[1].length&&has(w,v[1]))
     return every?on.every(one):on.some(one)})
 }
-const suited=()=>wrecks.filter(suits),listed=()=>suited().slice(0,wreckGoal)   // 只列要的艘数，多出来的留给“再找”
+// 每艘合不合条件只算一次，条件变了才重算
+let sieve=''
+const suited=()=>{const now=JSON.stringify([hunt,!!models,!!partTree]);if(now!==sieve){sieve=now;for(const w of wrecks)w.ok=undefined}
+  return wrecks.filter(w=>w.ok??(w.parts||!models?w.ok=suits(w):suits(w)))},listed=()=>suited().slice(0,wreckGoal)   // 只列要的艘数，多出来的留给“再找”
 // 画飞船的程序。模型和贴图都从游戏安装目录里读，读不到就只列位置
 async function readModels(){
   try{const code=await fetch('/ship.js');if(!code.ok)throw Error('游戏里还是旧模块，存档后从 Steam 重启一次游戏就能看到样子');const m=await import('/ship.js');await m.ready();const p=await m.parts();partTree=p.tree;partEmpty=p.empty;models=m;wreckRunner().postMessage({sample:10000});return m}
@@ -616,6 +619,7 @@ async function readModels(){
 // 后台算样子的程序，用到时才开
 function wreckRunner(){
   return wreckWorker??=Object.assign(new Worker('/wreck.js',{type:'module'}),{onmessage({data}){
+    if(data.beat)return void(wreck?.on&&!wreckBusy&&!wreckWait&&Date.now()-wreckAt>(wreck.wait?2000:250)&&askWreck({}))
     if(data.lost){models=false;modelsWhy=data.lost;wreckWait=false;$('main').shown='';if(group==='wreck')drawWreck();return}
     if(data.sample){looksSample=data.looks.map(([parts,main,trim,bare])=>({parts,hue:hueOf(main),trim:hueOf(trim),bare}));if($('wreckOdds'))showChosen();return}
     wreckWait=false;if(data.id!==wreck?.id)return
@@ -638,6 +642,7 @@ async function askWreck(q,method){
       wreckWait=true;wreckRunner().postMessage({id:r.id,from,seeds:add.map(w=>w.seed)})
     }else{enoughWreck();if(wreck.on&&wreck.total>wrecks.length)setTimeout(()=>askWreck({}),30)}
   }
+  const on=!!wreck?.on;if(on!==wreckBeat){wreckBeat=on;wreckRunner().postMessage({beat:on})}
   if(group==='wreck'){drawWreck();drawShip()}
 }
 function enoughWreck(){if(wreck?.on&&wreckGoal&&suited().length>=wreckGoal){wreck.on=false;wreck.full=true;askWreck({stop:1},'POST')}else if(wreck&&!wreck.on&&wreckGoal&&suited().length>=wreckGoal)wreck.full=true}
@@ -711,7 +716,7 @@ function drawWreck(){
   const s=wreck,ran=!!s?.id,list=listed()
   $('wreckGo').textContent=ran?'重新找':'开始找';$('wreckStop').hidden=!s?.on;$('wreckMore').hidden=!ran||s.on||!!s.problem;$('wreckMore').textContent=moreWreck()
   const done=ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系，${s.total.toLocaleString('en-US')} 个有坠毁的拦截机，下面列出 ${list.length.toLocaleString('en-US')} 艘，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`:''
-  $('wreckSay').textContent=wreckSay||(!ran?'由近到远找，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':'已停止。'}${done}`)
+  $('wreckSay').textContent=wreckSay||(!ran?'由近到远找，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':s.total>=s.max?'已经列满，再远要换个起点重新找。':'已停止。'}${done}`)
   $('wreckSay').className=wreckSay||s?.problem?'warn':'empty'
   const box=$('wreckList');if(box.of!==(s?.id??0)){box.of=s?.id??0;watcher.disconnect();seen.clear();box.replaceChildren()}
   const show=list.slice(box.children.length)   // 按发现的先后排，后来的只会接在后面

@@ -1947,7 +1947,7 @@ static Dice afterSpots(char *sys, char *data) {
 }
 
 struct Wreck { uint64_t system, seed; float light; int star, planets; };   // planets 每一位对应一颗有坠毁拦截机的行星
-static const size_t kWreckMost = 50000, kWreckAhead = 300;   // 最多列多少艘；面板没取走的超过多少艘就先等等，免得找过头
+static const size_t kWreckMost = 200000, kWreckAhead = 1000;   // 最多列多少艘；面板没取走的超过多少艘就先等等，免得找过头
 static struct : Walk {
     bool on = false;
     int id = 0;
@@ -2029,7 +2029,7 @@ static std::string wreckState(const Args &a) {
     const size_t from = id == s.id ? std::max(0, since) : 0;
     s.taken = std::min(from, s.found.size());
     char b[200];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size(), static_cast<int>(s.galaxy));
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"max\":%zu,\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size(), kWreckMost, static_cast<int>(s.galaxy));
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
     for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
         const Wreck &w = s.found[i];
@@ -2045,7 +2045,7 @@ static std::string wreckSet(const Args &a) {
     if (!playing()) return fail("还没有进入存档，或者正在加载");
     if (a.count("more")) {
         if (!s.id || !s.problem.empty()) return fail("还没有开始找");
-        if (s.found.size() >= kWreckMost) return fail("已经列了五万艘，请换个起点重新找");
+        if (s.found.size() >= kWreckMost) return fail("已经列了二十万艘，请换个起点重新找");
         s.on = true;
         return wreckState(a);
     }
