@@ -81,6 +81,7 @@
 ## 引用与鸣谢
 
 - [NMSE](https://github.com/vectorcmdr/NMSE)（vectorcmdr，AGPL-3.0）：`web/items.json` 中文物品库由它的物品资料和中文翻译生成，见 `tools/build_items.py`。这也是本项目采用 AGPL-3.0 的原因。
+- 无人深空助手（[ingk23薇古斯](https://space.bilibili.com/96122177)，B 站）：找行星和找拦截机的功能、筛选项和颜色归类参考了它，并拿它的搜索结果当标准答案逐项核对。程序是另写的，不含它的代码和素材。
 - Beyond Base Building 模组（Babscoole 等，<https://www.nexusmods.com/nomanssky/mods/1096>）：建造互通放开哪些限制、哪些部件要例外，参考了它的取舍；规则是另写的，不含它的数据文件。
 - NMS Glyphs Mono 字体（Stephan van der Feest，即 Ghuyajil；经 NMSE 取得，已释出到公有领域）：面板上 16 个传送符文的轮廓取自它。
 - [project-astro](https://github.com/dantnad/project-astro)（dantnad，MIT）：参考了它随游戏启动加载模块的做法，没有复制代码。

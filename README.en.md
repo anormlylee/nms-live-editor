@@ -80,6 +80,7 @@ Log: `~/Library/Logs/nms-live-editor.log`.
 ## Credits and acknowledgements
 
 - [NMSE](https://github.com/vectorcmdr/NMSE) by vectorcmdr (AGPL-3.0): `web/items.json` is generated from its item data and Chinese translations (see `tools/build_items.py`). This is also why this project is licensed under AGPL-3.0.
+- 无人深空助手 (No Man's Sky Assistant) by [ingk23薇古斯](https://space.bilibili.com/96122177) on Bilibili: the planet and interceptor searches, their filters and colour categories are modelled on it, and its search results served as the reference answers for checking ours. The code here is written independently and includes none of its code or assets.
 - Beyond Base Building mod by Babscoole and others (<https://www.nexusmods.com/nomanssky/mods/1096>): informed which building restrictions to lift and which parts to leave alone. The rules here are written independently and include none of its data files.
 - NMS Glyphs Mono font by Stephan van der Feest (Ghuyajil), obtained through NMSE and released into the public domain: the outlines of the 16 portal glyphs in the panel come from it.
 - [project-astro](https://github.com/dantnad/project-astro) by dantnad (MIT): its way of loading a module at game launch served as a reference. No code was copied.
