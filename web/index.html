@@ -57,7 +57,7 @@ input{font:inherit;width:100%;margin-top:4px;background:var(--bg);color:var(--te
 .pad{display:grid;grid-template-columns:repeat(8,minmax(0,56px));gap:6px;width:100%}.pad button{padding:7px}.ask .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ask input.wide{width:13em}
 .mini{display:inline-flex;gap:3px;vertical-align:middle;color:var(--text)}.mini .rune{width:20px}aside .mini{flex-wrap:wrap}aside .mini .rune{width:19px}
 @media(max-width:900px){body{grid-template:auto auto 1fr auto/1fr;height:auto}nav{border:0;border-bottom:1px solid var(--line);max-height:45vh}aside{border:0;border-top:1px solid var(--line)}}
-#seekBar .warn,#wreckBar .warn{color:var(--hot)}#seekBar .line label{gap:6px;color:var(--dim);font-size:13px}
+#seekBar .warn,#wreckBar .warn,#side .warn{color:var(--hot)}#seekBar .line label{gap:6px;color:var(--dim);font-size:13px}
 .dot{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #fff4;vertical-align:-1px;margin-right:6px}
 #seekBar{position:sticky;bottom:-18px;background:var(--bg);z-index:1;padding-bottom:18px}#seekBar p{margin:0;max-width:none}
 #seekList{display:flex;flex-direction:column;gap:4px;margin-top:10px}.world{display:flex;flex-wrap:wrap;gap:2px 14px;text-align:left;background:var(--pane)}.world b{font-weight:600}.world .mini{margin-left:auto}.world small{flex-basis:100%;color:var(--dim)}.world[aria-pressed=true]{border-color:var(--hot)}
@@ -245,6 +245,24 @@ const kindName=id=>id===POWER?'电磁能量':name(id)
 const far=n=>Math.round(n).toLocaleString('en-US')+' u'
 const spotName=s=>`${kindName(s.id)} ${'CBAS'[s.grade]} 级`
 const kindsHere=()=>[...new Set([2,4,8,16,32].map(t=>hot.kinds[t]).filter(Boolean)),POWER]
+// 符文里没有银河系编号，按符文查时要另外说明是哪个；空着就是玩家所在的那个
+let galaxies=null,galaxyAt=0
+const galaxyOf=planet=>parseInt(planet.slice(4,6),16)
+const galaxyName=n=>{const [full,local]=galaxies?.list[n]||[];return`第 ${n+1} 银河系`+(full?`“${local&&local!==full?`${local} ${full}`:full}”`:'')}
+const elsewhere=n=>galaxies&&n!==galaxies.here?el('p',{className:'warn',textContent:`在${galaxyName(n)}，不是你现在所在的银河系。传送门只通同一个银河系，要先到那里再输入符文。`}):''
+async function loadGalaxies(){
+  if(Date.now()-galaxyAt<5000)return
+  galaxyAt=Date.now();let r;try{const a=await fetch('/api/galaxies');r=a.ok?await a.json():null}catch{}
+  if(r?.ok){const moved=r.here!==galaxies?.here;galaxies=r;if(moved){$('side').of='';drawSide()}}
+  document.querySelectorAll('select.galaxy').forEach(s=>s.fill())
+}
+// 选银河系。store 里的 galaxy 是编号减 1，没有就是玩家所在的
+function galaxyPick(store,change){
+  const s=el('select',{className:'galaxy',onchange(){if(s.value==='')delete store.galaxy;else store.galaxy=+s.value;change()}})
+  s.fill=()=>{if(document.activeElement===s&&s.options.length>1)return;s.replaceChildren(el('option',{value:'',textContent:'我所在的银河系'+(galaxies?`，${galaxyName(galaxies.here)}`:'')}),...Array.from({length:256},(_,n)=>el('option',{value:n,textContent:galaxyName(n)})));s.value=store.galaxy??''}
+  s.fill();loadGalaxies();return el('label',{},'这些符文属于哪个银河系',s)
+}
+const galaxyAsk=store=>store.galaxy===undefined?{}:{galaxy:store.galaxy},oldGalaxy='游戏里运行的还是旧模块，不认识别的银河系。请存档后从 Steam 重启一次游戏再找。'
 function saveWant(){try{localStorage.hot=JSON.stringify(want)}catch{}}
 async function pollHot(){
   if(group!=='hot'||document.hidden||hotBusy||!state)return
@@ -266,12 +284,13 @@ async function search(){
     const say=want.runes.length<12?`还差 ${12-want.runes.length} 个符文。`:want.at.trim()&&!center()?'中心坐标没看懂，请写成“纬度, 经度”，比如 +0.24, -86.97；不知道就留空。':''
     if(say){hotNote=say;drawHot();$('hotSay').textContent=say;return}
   }
-  const q=new URLSearchParams(away?{planet:want.runes,at:(center()||[0,0]).join(),range:center()?want.range:FAR}:{range:want.range}),code=q.get('planet')
+  const q=new URLSearchParams(away?{planet:want.runes,...galaxyAsk(want),at:(center()||[0,0]).join(),range:center()?want.range:FAR}:{range:want.range}),code=away?want.runes+want.galaxy:null
   hotBusy=true;if($('hotGo'))$('hotGo').disabled=true;$('hotSay').textContent='正在搜索'
   let r;try{r=await(await fetch('/api/hotspots?'+q)).json()}catch{r={ok:false,error:'连不上游戏'}}
   hotBusy=false;if($('hotGo'))$('hotGo').disabled=false
-  if(group!=='hot'||(away?want.runes:null)!==code)return
+  if(group!=='hot'||(away?want.runes+want.galaxy:null)!==code)return
   if(away&&r.ok&&r.name===undefined)r={ok:false,error:'游戏里还是旧模块，存档后重启一次游戏即可按符文查星球。'}
+  if(away&&r.ok&&want.galaxy!==undefined&&galaxyOf(r.planet)!==want.galaxy)r={ok:false,error:oldGalaxy}
   if(!r.ok||!r.list){if(away){hot=spots=goal=null;hits=[]}hotNote=r.error||'没有读到热点';drawHot();$('hotSay').textContent=hotNote;drawGuide();return}
   hot=r;goal=null;hotNote='';spots=r.list.map(([t,grade,size,x,y,z])=>({id:idOf(t),grade,size,p:[x,y,z]})).filter(s=>s.id);drawHot();sift()
 }
@@ -331,11 +350,11 @@ function placePicker(){
   const pick=el('div',{className:'pick2',role:'group',ariaLabel:'查哪颗星球'},...[[false,'我脚下的星球'],[true,'用符文指定星球']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){travel(v)}});b.setAttribute('aria-pressed',away===v);return b}))
   if(!away)return el('section',{className:'ask'},pick)
   const at=el('input',{className:'wide',value:want.at,placeholder:'+0.24, -86.97',autocomplete:'off'}),go=()=>{want.at=at.value;saveWant();search()}
-  const keys=runeKeys(()=>want.runes,v=>{want.runes=v;saveWant();hotNote='';if(hot){hot=spots=goal=null;hits=[];drawHot();drawGuide();return true}if($('hotSay'))drawHot()},go)
+  const fresh=()=>{saveWant();hotNote='';if(hot){hot=spots=goal=null;hits=[];drawHot();drawGuide();return true}if($('hotSay'))drawHot()},keys=runeKeys(()=>want.runes,v=>{want.runes=v;return fresh()},go)
   at.onchange=()=>{want.at=at.value;saveWant()};at.onkeydown=e=>{if(e.key==='Enter')go()}
-  return el('section',{className:'ask'},pick,...keys,
+  return el('section',{className:'ask'},pick,...keys,galaxyPick(want,fresh),
     el('label',{},'搜索中心的坐标，可不填',at),el('button',{id:'hotGo',className:'go',textContent:'查这颗星球',onclick:go}),
-    el('p',{className:'empty',textContent:'符文按你现在所在的银河查找。中心坐标可以填传送门或别人基地的位置；到了那颗星球后，选中的结果会自动开始指路。'}))
+    el('p',{className:'empty',textContent:'中心坐标可以填传送门或别人基地的位置；到了那颗星球后，选中的结果会自动开始指路。'}))
 }
 function drawHot(){
   const m=$('main'),key=`${away}/${hot?.planet||''}`
@@ -362,7 +381,7 @@ function drawGuide(){
   if(!goal||!hot){side.replaceChildren(el('p',{textContent:away?'输入符文查一颗星球，再点一处结果看坐标。只读取游戏数据，不改动存档。':'点一处结果，这里会实时指路。只读取游戏数据，不改动存档。'}));side.goal=null;return}
   if(!$('goalHere')||side.goal!==goal||side.away!==away){
     side.goal=goal;side.away=away
-    side.replaceChildren(el('h3',{textContent:spotName(goal)}),...away?[el('p',{textContent:`在 ${hot.name}，用传送门过去：`}),mini(runesOf(hot.planet))]:[el('div',{id:'arrow',textContent:'↑',ariaHidden:'true'}),el('p',{id:'goalFar'}),el('p',{id:'goalTurn'})],
+    side.replaceChildren(el('h3',{textContent:spotName(goal)}),...away?[el('p',{textContent:`在 ${hot.name}，用传送门过去：`}),mini(runesOf(hot.planet)),elsewhere(galaxyOf(hot.planet))]:[el('div',{id:'arrow',textContent:'↑',ariaHidden:'true'}),el('p',{id:'goalFar'}),el('p',{id:'goalTurn'})],
       el('p',{textContent:`目标坐标 ${where(goal.p)}`}),el('p',{id:'goalHere'}),
       ...goal.pals.length?[el('h2',{textContent:'它附近的热点'}),...goal.pals.slice(0,8).map(o=>el('button',{textContent:`${spotName(o)}，相距 ${far(o.d)}`,title:away?'改为看这一处':'改为给这一处指路',onclick(){goal={...o,pals:[]};drawGuide()}}))]:[])
   }
@@ -407,7 +426,7 @@ const saveLook=()=>{try{localStorage.seek=JSON.stringify(look)}catch{}}
 const hue=c=>'#'+c.toString(16).padStart(6,'0'),light=n=>n<1?'同一星区':`约 ${Math.round(n).toLocaleString('en-US')} 光年`
 const world=([code,far,title,v,rgb,kinds])=>({code,far,title,v:Object.fromEntries(SEEK.map(([k],n)=>[k,v[n]])),rgb,kinds:[...new Set(kinds.filter(Boolean))]})
 // 网页更新了、游戏还没重启：旧模块会悄悄略过不认识的条件，把没筛过的行星当结果给出来
-const older=(r,q)=>r.id&&(!r.fit||q.start&&SEEK.some(([k])=>q[k]&&!(k in r.fit))||r.list.some(w=>w[3][2]>>5!==w[3][1]))
+const older=(r,q)=>r.id&&(!r.fit||q.start&&q.galaxy!==undefined&&r.galaxy!==q.galaxy||q.start&&SEEK.some(([k])=>q[k]&&!(k in r.fit))||r.list.some(w=>w[3][2]>>5!==w[3][1]))
 async function askSeek(q,method){
   if(seekBusy)return
   seekBusy=true;const args=new URLSearchParams({since:seekHits.length,id:seek?.id??-1,...q});let r
@@ -424,7 +443,7 @@ function pollSeek(now){if(!state||!now&&!seek?.on&&group!=='seek')return;if(now|
 function startSeek(){
   if(look.away&&look.from.length<12){seekSay=`还差 ${12-look.from.length} 个符文。`;return drawSeek()}
   if(contrary())return
-  const q={enough:look.enough,...look.away?{from:look.from}:{}};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
+  const q={enough:look.enough,...look.away?{from:look.from,...galaxyAsk(look)}:{}};for(const[k]of SEEK)if(look[k]?.length)q[k]=look[k].join()
   if(q.land){q.land=lands().join();delete q.biome}   // 地貌的数值里已经带着生态
   if(q.title){q.title=titles().join();delete q.biome;delete q.land}   // 类型名已经包含生态和遗迹地貌
   seekJump=true;askSeek({...q,start:1},'POST')
@@ -482,7 +501,7 @@ function drawSeek(){
     const pick=el('div',{className:'pick2',role:'group',ariaLabel:'从哪里开始找'},...[[false,'从我所在的星系开始'],[true,'用符文指定起点']].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){look.away=v;seekSay='';saveLook();drawSeek()}});b.setAttribute('aria-pressed',look.away===v);return b}))
     const goal=el('select',{onchange(){look.enough=+goal.value;saveLook();$('seekMore').textContent=more()}},...[1,10,100,1000].map(n=>el('option',{value:n,textContent:n})));goal.value=look.enough
     m.replaceChildren(el('h2',{textContent:'找行星'}),
-      el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek):[]),
+      el('section',{className:'ask'},pick,...look.away?runeKeys(()=>look.from,v=>{look.from=v;seekSay='';saveLook();drawSeek()},startSeek).concat(galaxyPick(look,()=>{seekSay='';saveLook();drawSeek()})):[]),
       el('section',{className:'ask'},row('star'),el('p',{className:'empty',textContent:'不选就是全都找，紫色也包括在内；只选“紫”就只找紫色星系，水世界和气态巨行星只在那里有，星环则只有别的星系才有。去紫色星系需要飞船装上对应的超光速引擎部件。'})),
       el('section',{className:'ask'},el('h3',{textContent:'行星本身'}),...['biome','land','title'].map(row),el('p',{className:'empty',textContent:'类型名就是游戏里星球名字旁显示的类别。所有遗迹星球用的是同一套遗迹，只是名字由游戏随机抽，想要名字也一样才需要选。'}),...['size','relief','ring'].map(row)),
       el('section',{className:'ask'},el('h3',{textContent:'环境'}),...['water','foam','storm','guard','rainbow'].map(row)),
@@ -511,9 +530,9 @@ function drawWorld(){
   if(!w)return side.replaceChildren(el('p',{textContent:'选好条件点“开始找”，会一边找一边列出来，找的时候可以照常玩。点一颗行星看详情。只读取游戏数据，不改动存档。'}))
   const code=runesOf(w.code),dot=(k,n)=>[el('i',{className:'dot',style:'background:'+hue(w.rgb[n])}),said(k,w.v[k])]
   const facts=[['离起点',light(w.far)],...SEEK.slice(0,11).map(([k,t])=>[t,said(k,w.v[k])]),...w.v.title>=0?[['类型名',said('title',w.v.title)]]:[],['天空',...dot('sky',0)],...w.v.water?[['水面',...dot('sea',1)],['海岸浪花发光',said('foam',w.v.foam)]]:[],['草',...dot('grass',2)],['树叶',...dot('leaf',3)],['沙地',...dot('sand',4)],['产物',w.kinds.map(name).join('、')]]
-  side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),
-    el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
-    el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),
+  side.replaceChildren(el('h3',{textContent:w.title}),el('p',{textContent:'游戏生成的原名。用传送门过去：'}),mini(code),el('p',{textContent:'代码 '+code}),elsewhere(galaxyOf(w.code)),
+    el('button',{className:'go',textContent:'找这颗行星上的热点',onclick(){want.runes=code;want.galaxy=galaxyOf(w.code);want.at='';saveWant();away=true;hot=spots=goal=null;hits=[];hotNote='';group='hot';$('main').scrollTop=0;$('main').shown='';side.of='';draw();drawSide();search()}}),
+    el('button',{textContent:'以它为起点继续找',onclick(){look.away=true;look.from=code;look.galaxy=galaxyOf(w.code);saveLook();$('main').shown='';$('main').scrollTop=0;drawSeek()}}),
     el('dl',{className:'facts'},...facts.flatMap(([t,...v])=>[el('dt',{textContent:t}),el('dd',{},...v)])))
 }
 // 找拦截机：模块由近到远列出有腐化哨兵的星系和那里的外观种子；长什么样、筛选、画缩略图都在网页里做
@@ -609,6 +628,7 @@ async function askWreck(q,method){
   wreckBusy=true;const args=new URLSearchParams({since:wrecks.length,id:wreck?.id??-1,...q});let r
   try{const a=await fetch('/api/wreck?'+args,{method:method||'GET',headers:method?{'X-NMS-Live':'1'}:{}});r=a.status===404?{ok:false,error:'游戏里还是旧模块，存档后从 Steam 重启一次游戏即可找拦截机。'}:await a.json()}catch{r={ok:false,error:'连不上游戏'}}
   wreckBusy=false;wreckAt=Date.now()
+  if(r.ok&&q.start&&q.galaxy!==undefined&&r.galaxy!==q.galaxy){r={ok:false,error:oldGalaxy};fetch('/api/wreck?stop=1',{method:'POST',headers:{'X-NMS-Live':'1'}}).catch(()=>{})}
   if(!r.ok){wreckSay=r.error;wreckLost=!method;if(!method)wreck=null}   // 点按钮得到的说明要留着，定时刷新不能抹掉
   else{
     if(method||wreckLost){wreckSay='';wreckLost=false}if(r.id!==wreck?.id){wrecks=[];wreckPick=null}
@@ -625,7 +645,7 @@ function pollWreck(now){if(!state||!now&&!wreck?.on&&group!=='wreck')return;if(n
 function startWreck(){
   if(hunt.away&&hunt.from.length<12){wreckSay=`还差 ${12-hunt.from.length} 个符文。`;return drawWreck()}
   wreckGoal=hunt.enough;wreckJump=true;wreckSay='正在核对算法，马上开始。';drawWreck()
-  askWreck({start:1,...hunt.away?{from:hunt.from}:{},...hunt.star.length?{star:hunt.star.join()}:{}},'POST')
+  askWreck({start:1,...hunt.away?{from:hunt.from,...galaxyAsk(hunt)}:{},...hunt.star.length?{star:hunt.star.join()}:{}},'POST')
 }
 const moreWreck=()=>wreck?.full?`再找 ${hunt.enough} 艘`:'接着找'
 // 缩略图：逐张画，只画正看得见的，画过的留着
@@ -678,7 +698,7 @@ function drawWreck(){
     const goal=el('select',{onchange(){hunt.enough=+goal.value;saveHunt();$('wreckMore').textContent=moreWreck()}},...[10,50,200,1000].map(n=>el('option',{value:n,textContent:n})));goal.value=hunt.enough
     m.replaceChildren(el('h2',{textContent:'找拦截机'}),
       el('p',{className:'empty',textContent:'找坠毁在星球上、可以修好开走的哨兵飞船。同一个星系里坠毁的拦截机都长一个样，所以一个星系只列一艘。'}),
-      el('section',{className:'ask'},pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck):[]),
+      el('section',{className:'ask'},pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck).concat(galaxyPick(hunt,()=>{wreckSay='';saveHunt();drawWreck()})):[]),
       el('section',{className:'ask'},flat('star','恒星颜色，不选就是全都找',ROW.star.o.map(([v,t,c])=>[v[0],t,c]))),
       ...models?[el('section',{className:'ask'},el('h3',{textContent:'样子'}),flat('hue','主色',HUES.map(([t,c])=>[t,t,c])),el('div',{className:'pick2',role:'group',ariaLabel:'怎么选样子'},...[[false,'常用样子'],[true,`全部零件${hunt.parts.length?`（已选 ${hunt.parts.length}）`:''}`]].map(([v,t])=>{const b=el('button',{textContent:t,onclick(){hunt.deep=v;saveHunt();m.shown='';drawWreck()}});b.setAttribute('aria-pressed',hunt.deep===v);return b})),...hunt.deep?partRows(partTree):LOOK.filter(shows).map(lookChips),el('div',{id:'wreckOdds'}),el('p',{className:'empty',textContent:'选样子会立刻筛已经找到的，不用重新找。'+(hunt.deep?'这里是游戏零件表里的全部选项，选中一个会展开它的细节。同一类选多个是“任意一个”，不同类要同时满足；“常用样子”里选的也同时算数。':'同一类选多个是“任意一个”，“还要带的部件”是选中的都要有。')}))]:
         [el('p',{className:'warn',textContent:models===false?`现在只能列出位置，看不到样子：${modelsWhy}。`:'正在从游戏文件读取飞船模型。'})],
@@ -710,8 +730,8 @@ function drawShip(){
   const looks=w.parts?[['主色',w.hue||'没有上色'],...w.trim&&w.trim!==w.hue?[['点缀色',w.trim]]:[],...LOOK.slice(0,1).concat(LOOK.slice(1).filter(r=>r[2].some(o=>o[1].length&&has(w,o[1])))).map(r=>[r[1],r[2].filter(o=>o[1].length?has(w,o[1]):!r[2].some(v=>v[1].length&&has(w,v[1]))).map(name).join('、')])]:[]
   side.replaceChildren(...models?[stand,el('button',{textContent:'在新标签页放大看',onclick(){open('/ship.html?seed='+w.seed,'_blank','noopener')}})]:[],
     el('h3',{textContent:codes.length>1?`这个星系有 ${codes.length} 颗行星上有坠毁的拦截机，去哪颗都行`:'坠毁在这颗腐化行星上'}),
-    ...codes.map(c=>el('div',{},mini(c),el('p',{textContent:`${c[0]} 号行星，代码 ${c}`}))),
-    el('button',{textContent:'以它为起点继续找',onclick(){hunt.away=true;hunt.from=codes[0];saveHunt();$('main').shown='';$('main').scrollTop=0;drawWreck()}}),
+    ...codes.map(c=>el('div',{},mini(c),el('p',{textContent:`${c[0]} 号行星，代码 ${c}`}))),elsewhere(galaxyOf(w.code)),
+    el('button',{textContent:'以它为起点继续找',onclick(){hunt.away=true;hunt.from=codes[0];hunt.galaxy=galaxyOf(w.code);saveHunt();$('main').shown='';$('main').scrollTop=0;drawWreck()}}),
     el('dl',{className:'facts'},...[['离起点',light(w.far)],['恒星颜色',ROW.star.o[w.star][1]],...looks,['外观种子',w.seed]].flatMap(([t,v])=>[el('dt',{textContent:t}),el('dd',{textContent:v})])),
     el('p',{textContent:'等级（S、A、B、C）和栏位要到坠毁点才知道，同一颗星球上各个坠毁点不一样；样子不变，不满意就换一个坠毁点。到了以后，打掉不谐共鸣器拿回响定位仪，或用哨兵主舰掉的人工智能碎片，就能找到坠毁点。'}))
   if(models)closeShip=models.mount(stand,w.seed)

@@ -1237,7 +1237,16 @@ static void checkHotspots() {
 // 由编号取一颗没去过的星球：名字和五种产物。结果留着，换搜索条件时不用重算
 struct FarPlanet { uint64_t code; std::string name; RawId kinds[5]; };
 static bool systemExists(uint64_t system);
-static std::string readRunes(char *sys, const std::string &runes, uint64_t &code) {
+// 哪个银河：不带 galaxy 就是玩家所在的，带就是 0 到 255，比游戏里说的“第几个”小 1
+static std::string readGalaxy(char *sys, const Args &a, uint64_t &galaxy) {
+    galaxy = H.system(sys) >> 32 & 0xFF;
+    if (!a.count("galaxy")) return "";
+    int n = -1;
+    if (!num(a, "galaxy", n) || n < 0 || n > 255) return "没有这个银河系，编号要在 1 到 256 之间";
+    galaxy = n;
+    return "";
+}
+static std::string readRunes(uint64_t galaxy, const std::string &runes, uint64_t &code) {
     if (!gFarProblem.empty()) return "与当前游戏版本不兼容，按符文查星球已停用：" + gFarProblem;
     uint64_t v = 0;
     for (char c : runes) {
@@ -1246,14 +1255,14 @@ static std::string readRunes(char *sys, const std::string &runes, uint64_t &code
     }
     if (runes.size() != 12) return "符文要正好 12 个";
     // 符文依次是星球 1 位、星系 3 位、星区 8 位；游戏编号在星系和星区之间多两位银河号。与传送门一样，0 号当作 1 号
-    const uint64_t system = std::max<uint64_t>(1, v >> 32 & 0xFFF) << 40 | (H.system(sys) & 0xFF00000000ull) | (v & 0xFFFFFFFF);
+    const uint64_t system = std::max<uint64_t>(1, v >> 32 & 0xFFF) << 40 | galaxy << 32 | (v & 0xFFFFFFFF);
     code = system | std::max<uint64_t>(1, v >> 44) << 52;
     return systemExists(system) ? "" : "这个地址上没有星系，请核对第 2 到第 12 个符文";
 }
-static std::string describePlanet(char *sys, const std::string &runes, FarPlanet &out) {
+static std::string describePlanet(char *sys, uint64_t galaxy, const std::string &runes, FarPlanet &out) {
     static FarPlanet last;
     uint64_t code;
-    std::string bad = readRunes(sys, runes, code);
+    std::string bad = readRunes(galaxy, runes, code);
     if (!bad.empty()) return bad;
     if (last.code == code) { out = last; return ""; }
     const int planet = code >> 52;
@@ -1290,7 +1299,9 @@ static std::string findHotspots(const Args &a) {
     V4 pos, look{}, right{};
     FarPlanet there{};
     if (away) {
-        std::string bad = describePlanet(sys, runes->second, there);
+        uint64_t galaxy;
+        std::string bad = readGalaxy(sys, a, galaxy);
+        if (bad.empty()) bad = describePlanet(sys, galaxy, runes->second, there);
         if (!bad.empty()) return fail(bad);
         code = there.code;
         auto at = a.find("at");
@@ -1719,12 +1730,14 @@ static int walkOn(Walk &s, bool plain, bool purple, uint64_t &system, float &lig
     s.shell++, nextShell(s);
     return 0;
 }
-// 起点：不带 from 就是当前星系，带就是 12 个符文。返回错误说明，空表示没问题
+// 起点：不带 from 就是当前星系，带就是 12 个符文，可以另带 galaxy 说明是哪个银河。返回错误说明，空表示没问题
 static std::string seekStart(char *sys, const Args &a, uint64_t &code, std::string &from) {
     code = H.system(sys);
     auto runes = a.find("from");
     if (runes != a.end()) {
-        std::string bad = readRunes(sys, runes->second, code);
+        uint64_t galaxy;
+        std::string bad = readGalaxy(sys, a, galaxy);
+        if (bad.empty()) bad = readRunes(galaxy, runes->second, code);
         if (!bad.empty()) return bad;
     }
     const uint32_t voxel = static_cast<uint32_t>(code);
@@ -1737,6 +1750,20 @@ static std::string seekStart(char *sys, const Args &a, uint64_t &code, std::stri
     return "";
 }
 static uint64_t seekTime();   // 每帧最多用多少微秒
+// 所有银河的名字，按游戏现在的语言；游戏里取不到名字时只回编号，面板照样能选
+static std::string listGalaxies() {
+    static auto *name = reinterpret_cast<void (*)(int, bool, char *, char *)>(dlsym(RTLD_DEFAULT, "_ZN14cGcGalaxyMapUI18GenerateGalaxyNameEibR14cTkFixedStringILi127EcES2_"));
+    if (!playing()) return fail("还没有进入存档，或者正在加载");
+    char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
+    if (!sys) return fail("还没有进入存档");
+    std::string out = "{\"ok\":true,\"here\":" + std::to_string(H.system(sys) >> 32 & 0xFF) + ",\"list\":[";
+    for (int i = 0; i < 256 && name; i++) {
+        char full[256] = {}, local[256] = {};                // 前一个是原名，后一个是游戏给当前语言的读法
+        name(i, false, full, local);
+        out += (i ? ",[" : "[") + quote(full, 127) + "," + quote(local, 127) + "]";
+    }
+    return out + "]}";
+}
 static void seekFrame() {   // 每帧执行，最多占用几毫秒
     auto &s = gSeek;
     if (!s.on || *seekWait(s.polled)) return;
@@ -1763,8 +1790,8 @@ static std::string seekState(const Args &a) {
     auto since = a.find("since"), id = a.find("id");
     size_t from = since != a.end() && id != a.end() && atoi(id->second.c_str()) == s.id ? std::max(0, atoi(since->second.c_str())) : 0;
     char b[256];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"full\":%s,\"systems\":%llu,\"planets\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", s.full ? "true" : "false",
-             static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), s.light(), s.found.size());
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"full\":%s,\"systems\":%llu,\"planets\":%llu,\"light\":%.0f,\"total\":%zu,\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", s.full ? "true" : "false",
+             static_cast<unsigned long long>(s.systems), static_cast<unsigned long long>(s.planets), s.light(), s.found.size(), static_cast<int>(s.galaxy));
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"sample\":" + std::to_string(s.sampled) + ",\"fit\":{";
     std::string clash;
     bool some = false;
@@ -1933,14 +1960,16 @@ static struct : Walk {
 
 static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
 
-// 先算三个早已核对过的星系，再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
-static std::string proveWreck(char *sys) {
+// 先算几个早已核对过的星系（后四个在别的银河），再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
+static std::string proveWreck(char *sys, uint64_t from) {   // from 是起点所在的银河
     const uint64_t here = H.system(sys) & 0xFFFFFFFFFFFFFull;
     if (peek<uint8_t>(sys, dSeeded) != 1 || peek<uint8_t>(sys, dWrecked) != 1 || peek<uint64_t>(sys, dSeed) != here) return "读不到当前星系的外观种子，请换个星系再试";
     std::string problem;
-    static const uint64_t known[][2] = {{0x08B0000809D0C, 0xB607D156408EFA6F}, {0x1AD00FE801D0E, 0x1F458792BC70744A}, {0x18300FF801D09, 0x8963864A0216282E}};
+    static const uint64_t known[][2] = {{0x08B0000809D0C, 0xB607D156408EFA6F}, {0x1AD00FE801D0E, 0x1F458792BC70744A}, {0x18300FF801D09, 0x8963864A0216282E},
+                                        {0x08B0100809D0C, 0xADE828948AE42D5F}, {0x0BE0902804D0E, 0x2593066C2833B050}, {0x18305FF801D09, 0xDB77E560EB929765}, {0x0BEFF02804D0E, 0x710F1C2769F45A8F}};
     if (!getenv("NMS_LIVE_MOCK"))
         for (auto &k : known) {
+            if (k[0] >> 32 & 0xFF && from == (here >> 32 & 0xFF)) continue;   // 要去别的银河找才核对那边的
             char *data = describe(k[0], problem);
             if (!data) return problem;
             const uint64_t got = afterSpots(sys, data).skip(kDiceAfter).seed();
@@ -2000,7 +2029,7 @@ static std::string wreckState(const Args &a) {
     const size_t from = id == s.id ? std::max(0, since) : 0;
     s.taken = std::min(from, s.found.size());
     char b[200];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size());
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.light(), s.found.size(), static_cast<int>(s.galaxy));
     std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
     for (size_t i = from; i < s.found.size() && i < from + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
         const Wreck &w = s.found[i];
@@ -2032,7 +2061,7 @@ static std::string wreckSet(const Args &a) {
         }
     uint64_t code;
     std::string from, bad = seekStart(sys, a, code, from);
-    if (bad.empty()) bad = proveWreck(sys);
+    if (bad.empty()) bad = proveWreck(sys, code >> 32 & 0xFF);
     if (!bad.empty()) return fail(bad);
     const int id = s.id;
     s = {};
@@ -2980,9 +3009,9 @@ static void handle(int fd) {
     if (method == "GET" && !path.compare(0, 6, "/game/")) return serveGame(fd, path.substr(6));
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive";
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive", stars = path == "/api/galaxies";
     int on = -1;
-    if (!(method == "GET" && (state || fit || rolls || hot || seek || wreck || build || ship || dive)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || wreck || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || wreck || build || ship || dive || stars)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || wreck || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     auto answer = [&](const std::string &body) { noteFail(path, method == "POST", body); reply(fd, 200, json, body); };
     if (!gProblem.empty()) return answer(fail("与当前游戏版本不兼容，已停用：" + gProblem));
@@ -2999,7 +3028,7 @@ static void handle(int fd) {
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : wreck ? (method == "GET" ? wreckState(args) : wreckSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : stars ? listGalaxies() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : wreck ? (method == "GET" ? wreckState(args) : wreckSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     answer(out);
 }
 

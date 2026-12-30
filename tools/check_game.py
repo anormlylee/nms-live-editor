@@ -15,7 +15,8 @@ dive = {n for n in names if re.search("cGcVehicleComponent(23UpdateUnderwaterCon
 menu = {n for n in names if re.search("cGcBuildMenu(7Prepare|19BuildBuildingGroups)|cGcQuickMenu|cGcHUDManager|13GetHUDManager", n)}   # 货船菜单补分类用的，对不上只停用这一项
 ship = {n for n in names if re.search("GetCorvetteComplexityLimit|gGcBuildableShipGlobals", n)}   # 护卫舰部件上限用的，对不上只停用这一项
 wreck = {n for n in names if re.search("SolarSystemGenerator(16GenerateLocators|8Generate|15GenerateInfomap)|19GenerateInhabitants", n)}   # 找拦截机用的，对不上只停用这一项
-build -= loose; names -= wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship
+gala = {n for n in names if "GenerateGalaxyName" in n}   # 银河系的名字，取不到只显示编号
+build -= loose; names -= gala | wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship
 with tempfile.TemporaryDirectory() as t:
     thin = t + "/nms"
     subprocess.run(["lipo", APP, "-thin", "arm64", "-output", thin], check=True)
@@ -24,7 +25,7 @@ with tempfile.TemporaryDirectory() as t:
         m = re.match(r"\s+(0x[0-9A-F]+)\s+_(\S+)", l)
         if m:
             every.append(int(m[1], 16))
-            if m[2] in names | wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship: sym[m[2]] = int(m[1], 16)
+            if m[2] in names | gala | wreck | text | chat | hot | far | seek | build | loose | dive | menu | ship: sym[m[2]] = int(m[1], 16)
     missing = names - sym.keys()
     # 中文输入：游戏开始输入时调 Steam 第 0xA0 格，收到结束时调第 0xB0 格；等待状态在 0x678，“用自己的键盘”在 0xDFC
     tlost = sorted(text - sym.keys())
@@ -189,6 +190,7 @@ print("基地建造互通：" + ("兼容" if not blost else "不兼容，会自�
 print("放宽摆放判定：" + ("兼容" if not blost and not plost else "不兼容，会自动停用这一个开关：" + "、".join(plost or ["基地建造互通那一项不兼容"])))
 print("货船菜单补分类：" + ("兼容" if not mlost else "不兼容，会自动停用这一项：" + "、".join(mlost)))
 print("护卫舰部件上限：" + ("兼容" if not wlost else "不兼容，会自动停用这一项：" + "、".join(wlost)))
+print("银河系名称：兼容" if gala <= sym.keys() else "银河系名称：取不到，面板只显示编号")
 print("找拦截机：" + ("兼容" if not wrlost and not slost and not flost else "不兼容，会自动停用这一项：" + "、".join(wrlost + slost + flost)))
 print("潜艇升降速度：" + ("兼容" if not dlost else "不兼容，会自动停用这一项：" + "、".join(dlost)))
 sys.exit(not good)

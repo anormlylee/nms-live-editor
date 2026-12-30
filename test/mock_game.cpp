@@ -285,6 +285,8 @@ void cGcGalaxyVoxelAttributesData::SetDefaults() {} void cGcGalaxyStarAttributes
 static unsigned many(unsigned long ua) { return (ua >> 24 & 0xFF) == 2 ? 0x201 : 61; }
 bool cGcFrontendPagePortalRunes::CheckUAIsValid(unsigned long ua, unsigned long &to, bool, bool plain) { to = ua; unsigned lo = unsigned(ua), hi = unsigned(ua >> 32), n = hi >> 8 & 0xFFF; if (!plain) abort(); if (n < many(ua)) return true;
     unsigned r = (lo > 1 ? lo : 1) * 0x5A76F899u + (hi ^ lo ^ (lo >> 16 | lo << 16)); to = (ua & 0xF000FFFFFFFFFFul) | (unsigned long)r * many(ua) >> 32 << 40; return false; }
+struct cGcGalaxyMapUI { X static void GenerateGalaxyName(int, bool, cTkFixedString<127, char> &, cTkFixedString<127, char> &); };
+void cGcGalaxyMapUI::GenerateGalaxyName(int i, bool fancy, cTkFixedString<127, char> &a, cTkFixedString<127, char> &b) { if (fancy) abort(); snprintf(a.s, 127, i ? "Galaxy%d" : "欧几里得", i); snprintf(b.s, 127, i ? "星河%d" : "欧几里得", i); }
 static int starOf(unsigned long ua) { unsigned n = ua >> 40 & 0xFFF; return n >= 0x3E9 ? 4 : (n * 7 + (ua & 0xFF)) % 4; }
 static unsigned mix(unsigned long ua, int salt) { unsigned h = (unsigned(ua) ^ unsigned(ua >> 32) * 31u ^ salt * 0x9E3779B9u) * 2654435761u; return h ^ h >> 15; }
 void cGcGalaxyAttributeGenerator::ClassifyVoxel(cGcGalacticVoxelCoordinate const &c, cGcGalaxyVoxelAttributesData &a) { if (!c.ok) abort(); int *p = reinterpret_cast<int *>(reinterpret_cast<char *>(&a) + 0x78); p[0] = 5; p[1] = 0x3E9; }

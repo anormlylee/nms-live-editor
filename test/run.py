@@ -316,6 +316,9 @@ try:
     for q, why in (("20AB02804D0", "12 个"), ("20AB02804D0E1", "12 个"), ("20AB02804D0G", "不正确"), ("", "12 个"), ("50AB02804D0E", "只有 4 颗"), ("230002804D0E", "没有星系")):
         ok(f"拒绝错误的符文 {q or '空'}", why in hot("?planet=" + q).get("error", ""), hot("?planet=" + q))
     for at in ("91,0", "x", "nan,0", "0,361", "5"): ok(f"拒绝错误的中心坐标 {at}", "中心坐标" in hot("?planet=20AB02804D0E&at=" + at).get("error", ""))
+    r = hot("?planet=20AB02804D0E&galaxy=9"); ok("按符文能查别的银河系的星球", (r.get("planet"), r.get("name")) == ("20AB0902804D0E", "World 20AB0902804D0E/1"), r)
+    for g in ("256", "-1", "x"): ok(f"拒绝错误的银河系 {g}", "银河系" in hot("?planet=20AB02804D0E&galaxy=" + g).get("error", ""), hot("?planet=20AB02804D0E&galaxy=" + g))
+    r = json.loads(http("/api/galaxies")[1]); ok("银河系名称和当前所在", r["here"] == 0 and len(r["list"]) == 256 and r["list"][0] == ["欧几里得", "欧几里得"] and r["list"][255] == ["Galaxy255", "星河255"], str(r)[:200])
     # 找行星：模拟游戏里各项结果由编号打乱得出，这里用同一公式把起点附近全部算一遍，与模块找到的逐颗核对
     def mix(ua, salt): h = ((ua ^ (ua >> 32) * 31 ^ salt * 0x9E3779B9) & 0xFFFFFFFF) * 2654435761 & 0xFFFFFFFF; return h ^ h >> 15
     call = lambda q, m="POST": json.loads(http("/api/seek?" + urllib.parse.urlencode(q), m, {"X-NMS-Live": "1"})[1])
@@ -336,6 +339,10 @@ try:
     here = [w for n in [*range(1, count(home) + 1), *range(0x3E9, 0x3EE)] for w in truth(home, n)]
     r, got = seek({}, 100)
     ok("找行星：不选条件时按编号全部列出，够 100 颗先停", r["full"] and not r["on"] and [(int(g[0], 16), g[3][:11]) for g in got] == here[:100] and r["from"] == "10BE02804D0E", (r["total"], got[:1], here[:1]))
+    far = 9 << 32 | home; need = [w for n in [*range(1, count(home) + 1), *range(0x3E9, 0x3EE)] for w in truth(far, n) if w[1][1] == 3]
+    r, two = seek({"from": "10BE02804D0E", "galaxy": 9, "biome": "3"}, len(need) + 1); mine = [(int(g[0], 16), g[3][:11]) for g in two if g[1] == 0]
+    ok("找行星：能从别的银河系出发，不漏不多", need and mine == need[:100] and r["galaxy"] == 9 and all(g[0][4:6] == "09" for g in two), (len(need), len(mine), r))
+    ok("找行星：不带银河系就是玩家所在的", call({"start": 1, "from": "10BE02804D0E"})["galaxy"] == 0); ok("找行星：拒绝错误的银河系", "银河系" in call({"start": 1, "from": "10BE02804D0E", "galaxy": 256}).get("error", ""))
     for q in ({"biome": "3", "storm": "0,1", "water": "1"}, {"size": "3", "ring": "1", "guard": "3"}, {"star": "2", "land": "5,6,7,37,38,39,69,70,71", "rainbow": "0"}, {"land": "20,53", "water": "1"}, {"star": "4", "land": ",".join(map(str, range(449, 463)))}, {"filter": "20,42,83"}, {"relief": "4,15,25", "water": "0"}, {"star": "0,4", "biome": "14"}, {"star": "4"}):
         want = {KEYS.index(k): set(map(int, v.split(","))) for k, v in q.items()}
         need = [w for w in here if all(w[1][k] in v for k, v in want.items())]
@@ -404,6 +411,11 @@ try:
         need = [[f"{n << 40 | home:014X}", 0, f"{look(n << 40 | home):016X}", starof(n), bad_at(n)] for n in all_n if bad_at(n) and starof(n) in pick]
         r, got = wreck({"from": "10BE02804D0E", **q}, len(need) + 1); wcall({"stop": 1})
         ok(f"找拦截机：不漏不多，外观种子和有坠毁点的行星都对 {q or '不限'}", need and [g for g in got if g[1] == 0] == need and all(g[3] in pick for g in got), (len(need), len(got), r, got[:1], need[:1]))
+    sky = 9 << 32 | home; bad_there = lambda n: 0 if mix(n << 40 | sky, 13) % 8 == 7 else sum(1 << i - 1 for i in range(1, 5) if mix(i << 52 | n << 40 | sky, 5) % 4 == 3 and mix(i << 52 | n << 40 | sky, 12) % 8 in (1, 2, 3, 5))
+    need = [[f"{n << 40 | sky:014X}", 0, f"{look(n << 40 | sky):016X}", starof(n), bad_there(n)] for n in all_n if bad_there(n)]
+    r, two = wreck({"from": "10BE02804D0E", "galaxy": 9}, len(need) + 1); wcall({"stop": 1})
+    ok("找拦截机：能从别的银河系出发，不漏不多", need and [g for g in two if g[1] == 0] == need and r["galaxy"] == 9 and all(g[0][4:6] == "09" for g in two), (len(need), len(two), r.get("error"), two[:1], need[:1]))
+    ok("找拦截机：拒绝错误的银河系", "银河系" in wcall({"start": 1, "from": "10BE02804D0E", "galaxy": 256}).get("error", "")); r, got = wreck({"from": "10BE02804D0E", "star": "4"}, len(got)); wcall({"stop": 1})
     ok("找拦截机：由近到远", [g[1] for g in got] == sorted(g[1] for g in got) and got[-1][1] > 0 and r["from"] == "10BE02804D0E", got[-1:])
     a = wcall({}, "GET"); time.sleep(.2); b = wcall({}, "GET"); ok("找拦截机：能停止", not b["on"] and a["systems"] == b["systems"], (a["systems"], b["systems"]))
     n = b["total"]; r = wcall({"more": 1, "id": b["id"], "since": n}); time.sleep(.3); c = wcall({"id": b["id"], "since": n}, "GET"); ok("找拦截机：停了能接着找，编号不变", r["on"] and c["id"] == b["id"] and c["total"] > n and not {g[0] for g in c["list"]} & {g[0] for g in got}, c["total"])
