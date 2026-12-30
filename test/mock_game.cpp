@@ -1,3 +1,4 @@
+#include <new>
 // 模拟游戏：导出与真实游戏同名的函数，用来离线测试模块、网页接口和启动程序。
 #include <unistd.h>
 #include <atomic>
@@ -10,6 +11,18 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+// 和真游戏一样自带内存分配：每个申请过内存的线程占一个座位，用完不回收。真游戏有 4096 个，坐满后会写坏内存，这里坐满就直接退出
+static std::atomic<int> gSeats{0};
+void *operator new(size_t n) {
+    static thread_local int seat = 0;
+    if (!seat && (seat = ++gSeats) > 64) { static const char why[] = "模拟游戏：内存池的线程座位坐满了\n"; write(2, why, sizeof why - 1); _exit(77); }
+    void *p = malloc(n ? n : 1);
+    if (!p) abort();
+    return p;
+}
+void operator delete(void *p) noexcept { free(p); }
+void operator delete(void *p, size_t) noexcept { free(p); }
 struct cGcNGuiLayer; struct cGcTechnology; struct cGcInventoryIndex; struct cGcInventoryStore; enum eItemPopupLayer { PL = 9 };
 #define X __attribute__((visibility("default"), noinline, used))
 extern "C" void SteamAPI_RunCallbacks();

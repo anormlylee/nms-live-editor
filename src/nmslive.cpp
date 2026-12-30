@@ -3065,15 +3065,22 @@ static void serve() {
         return;
     }
     say("面板地址 http://127.0.0.1:%d", gPort);
-    for (;;) {
-        int c = accept(s, nullptr, nullptr);
-        if (c < 0) { usleep(50000); continue; }
-        timeval tv{5, 0};
-        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-        std::thread([c] { handle(c); close(c); }).detach();
-    }
+    // 游戏的内存池给每个申请过内存的线程留一个座位，一共 4096 个，用完不回收也不检查，坐满后会写坏内存、让游戏崩溃。
+    // 所以绝不能来一个请求开一个线程，只用固定几个轮流接待。浏览器会先连上占着不说话，要多备几个
+    auto work = [s, on] {
+        for (;;) {
+            int c = accept(s, nullptr, nullptr);
+            if (c < 0) { usleep(50000); continue; }
+            timeval tv{5, 0};
+            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+            handle(c);
+            close(c);
+        }
+    };
+    for (int i = 1; i < 12; i++) std::thread(work).detach();
+    work();
 }
 
 // ---------------------------------------------------------------- 接入游戏每帧更新

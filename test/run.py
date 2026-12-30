@@ -1,5 +1,5 @@
 """离线测试：用模拟游戏走通 启动程序 -> 模块 -> 网页接口。不接触真实游戏和真实存档。"""
-import json, math, os, shutil, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, json, math, os, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="nms-live-test-")
@@ -99,6 +99,12 @@ try:
     ok("中文输入自检通过", s["textInput"], s)
     time.sleep(.5); s2 = json.loads(http("/api/status")[1])
     ok("忽略非每帧更新的调用", 0 < s2["frames"] - s["frames"] < 60, (s, s2))
+    # 真游戏的内存池只有 4096 个线程座位（模拟游戏给 64 个），连续请求再多也不能把它坐满；几个连上不说话的也不能堵住别人
+    idle = [socket.create_connection(("127.0.0.1", PORT)) for _ in range(6)]
+    t = time.time(); http("/api/status"); quick = time.time() - t
+    with concurrent.futures.ThreadPoolExecutor(6) as pool: many = list(pool.map(lambda _: http("/api/status")[0], range(5000)))
+    ok("连续 5000 次请求不占满游戏的线程座位", many.count(200) == 5000 and p.poll() is None and quick < 1, (many.count(200), quick))
+    for c in idle: c.close()
     st = json.loads(http("/api/state")[1])
     G = {g["key"]: g for g in st["groups"]}
     ok("栏目及顺序与游戏标签一致", list(G) == ["suit", "ship0", "ship1", "tool0", "tool1", "tool2", "vehicle", "freighter"], list(G))
