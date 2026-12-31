@@ -1,7 +1,7 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
-import { execFileSync } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
-import { Bin, HULL, Model, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { execFileSync, spawn } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
+import { BLACK, Bin, HULL, Model, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -64,6 +64,24 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   }
   ok(`快速找的筛法：${rules.length} 种条件都不漏，入围比例与预计一致`, !lost && !off.length, JSON.stringify([lost, off.slice(0, 3)]))
   ok('快速找的筛法：互相矛盾的条件直接说没有', planner(design, { looks: [look('_WINGSO_OFLIP'), look('_WINGS1_O')] }).rate === 0); ok('快速找的筛法：没选样子就没有筛法', planner(design, {}) === null && planner(design, { looks: [{ opts: [{ none: ['_WINGS_V'] }] }] }) === null)
+  // 显卡找：同样的筛法翻成显卡程序，挑出来的应当和处理器算的逐条相同，次序也一样
+  {
+    const card = here + '../build/nmsgpu', start = args => new Promise(done => { const p = spawn(card, args.map(String)); let out = ''; p.stdout.setEncoding('utf8').on('data', t => out += t); p.on('close', () => done(out)) })   // 输入要一直开着，断了它就退出
+    let n = 7, total = 0; const roll = k => (n = n * 48271 % 2147483647) % k, tints = design.paint.list, wrong = [], jobs = []
+    if ((await start([0, 0, 0, 1, 0, 1, '1.2.-1.-1', '', 0])).startsWith('E ')) console.log('跳过  显卡找和处理器比对（没有能用的显卡）')
+    else {
+      for (let t = 0; t < 24; t++) {
+        const parts = Array.from({ length: 1 + roll(3) }, () => every[roll(every.length)]), main = roll(2) ? Array.from({ length: 1 + roll(12) }, () => tints[roll(tints.length)]).concat(roll(3) ? [] : [BLACK]) : [], trim = roll(3) ? [] : ['', tints[roll(tints.length)]]
+        const plan = t % 8 === 7 ? null : planner(design, { parts }), paint = painter(design.paint, { main, trim }); if (plan ? !plan.code : !paint) continue
+        const purple = t % 2, rows = purple ? 6000 : 3, from = (BigInt(roll(256)) << 32n | BigInt(t % 5 ? roll(2147483647) : 0xFFFFFFF0)).toString(16)   // 有的从编号末尾开始，看绕回去对不对
+        jobs.push(async () => {
+          const want = run(plan?.code, [], paint?.code, 'card', from, rows, purple).filter(l => l && (purple || !l.startsWith('H 3E8'))).join('\n'), out = await start([from, 0, 0, purple, 1 - purple, 1, plan?.code || '', paint?.code || '', rows]), got = out.split('\n').filter(l => l[0] === 'H').join('\n')   // 不找紫色时不看 1000 号
+          if (got !== want || !out.endsWith('D\n')) wrong.push([parts, main.length, trim.length, purple]); total += want.split('\n').length
+        })
+      }
+      for (const j of jobs) await j(); ok(`显卡找：${jobs.length} 种随机条件，和处理器算的逐条相同`, !wrong.length && total > 20000, JSON.stringify([total, wrong.slice(0, 3)]))
+    }
+  }
   // 真游戏里找到的几个星系：紫色的、步数特别的 1000 号、普通的，可能的外观种子里都要有真正的那一个
   const known = [['03E900E9F6D6DE', 'A85AA6CAF930997F'], ['03EA00E9F6D6DE', '50C72EFEC8EFC9F5'], ['03E800E9F6C6DD', 'D5F6B1E3271B32F7'], ['001400E9F6D6DE', '90708DF37A0E7808']], calc = run('1.1.0', known.map(k => k[0]), '', 'x'); ok('由星系编号算出的外观种子里有真正的那一个，紫色的只有它', known.every((k, i) => calc[i].includes(k[1])) && calc[0].trim() === known[0][1] && calc[1].trim() === known[1][1], calc.map(l => l.length).join())
   // 颜色：两万艘逐一对照，正好相同，不许漏也不许多

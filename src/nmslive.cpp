@@ -3,12 +3,16 @@
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -1944,6 +1948,12 @@ static struct : Walk {
     bool quick = false, over = false;                        // 快速找：先算样子再让游戏核对；over 是已经走完
     uint64_t zones = 0;                                      // 快速找时算过多少个星区
     float far = 0;                                           // 快速找时搜到多远
+    bool card = false;                                       // 用显卡找：不按远近，一个银河一个银河地扫
+    int step = 0, steps = 0, galaxies = 1;                   // 显卡找到第几步、一共几步。先逐个银河找紫色星系，再逐个银河找别的颜色
+    uint64_t row = 0;                                        // 这一步算到第几个星区，一个银河的编号共 2 的 32 次方个
+    double rate = 0;                                         // 显卡每秒算多少个可能
+    bool full = false;                                       // 显卡满速，否则留一半给游戏
+    std::string look, paint;                                 // 交给显卡程序的筛法
     size_t total() const { return dropped + found.size(); }
 } gWreck;
 
@@ -2051,6 +2061,65 @@ struct Sweep {
 };
 static Sweep &gSweep = *new Sweep;   // 故意不释放：游戏退出时线程可能还在用
 
+// 用显卡找：算的活交给单独的程序 build/nmsgpu（见 src/gpu.mm），这里只管开关它、收它挑出来的星系。
+// 不放在游戏进程里算，是为了不占游戏内存池的线程座位（见 serve），显卡程序出错也不会连累游戏。只有游戏线程用，读管道从不等待
+struct Card {
+    pid_t pid = 0;
+    int in = -1, out = -1;                                   // 往它的输入写，从它的输出读
+    bool held = false;
+    std::string text;
+    size_t at = 0;
+    std::vector<pid_t> gone;                                 // 已经叫停、等着收尾的
+    void stop() {
+        if (in >= 0) close(in);
+        if (out >= 0) close(out);
+        if (pid) kill(pid, SIGKILL), gone.push_back(pid);
+        pid = 0, in = out = -1, held = false, text.clear(), at = 0;
+    }
+    void tidy() { gone.erase(std::remove_if(gone.begin(), gone.end(), [](pid_t p) { return waitpid(p, nullptr, WNOHANG) != 0; }), gone.end()); }
+    bool start(const std::vector<std::string> &args) {
+        stop();
+        const std::string path = std::string(getenv("NMS_LIVE_ROOT") ?: ".") + "/build/nmsgpu", home = std::string("HOME=") + (getenv("HOME") ?: "/");
+        int to[2], from[2];
+        if (pipe(to)) return false;
+        if (pipe(from)) { close(to[0]), close(to[1]); return false; }
+        std::vector<char *> argv{const_cast<char *>(path.c_str())};
+        for (auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+        argv.push_back(nullptr);
+        char *env[] = {const_cast<char *>(home.c_str()), nullptr};   // 不带游戏的环境变量，免得它也载入这个模块
+        posix_spawn_file_actions_t act;
+        posix_spawnattr_t attr;
+        posix_spawn_file_actions_init(&act), posix_spawnattr_init(&attr);
+        posix_spawn_file_actions_adddup2(&act, to[0], 0), posix_spawn_file_actions_adddup2(&act, from[1], 1), posix_spawn_file_actions_addopen(&act, 2, "/dev/null", O_WRONLY, 0);
+        sigset_t none, all;
+        sigemptyset(&none), sigfillset(&all);
+        posix_spawnattr_setsigmask(&attr, &none), posix_spawnattr_setsigdefault(&attr, &all);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);   // 游戏打开的文件一个也不传给它
+        const int bad = posix_spawn(&pid, path.c_str(), &act, &attr, argv.data(), env);
+        posix_spawn_file_actions_destroy(&act), posix_spawnattr_destroy(&attr);
+        close(to[0]), close(from[1]), in = to[1], out = from[0];
+        if (bad) { pid = 0, stop(); return false; }
+        for (int fd : {in, out}) fcntl(fd, F_SETFD, FD_CLOEXEC), fcntl(fd, F_SETFL, O_NONBLOCK);
+        fcntl(in, F_SETNOSIGPIPE, 1);                        // 它要是先退了，写过去不能把游戏带倒
+        return true;
+    }
+    void tell(char c) { if (in >= 0 && write(in, &c, 1) != 1) {} }   // 写不进去说明它退了，读的时候会知道
+    void hold(bool yes) { if (yes != held) tell(yes ? 'p' : 'g'), held = yes; }
+    // 取一行。返回 1 有；0 暂时没有；-1 它已经退出
+    int line(std::string &l) {
+        for (bool tried = false;; tried = true) {
+            const size_t end = text.find('\n', at);
+            if (end != std::string::npos) { l.assign(text, at, end - at), at = end + 1; return 1; }
+            if (tried || out < 0) return out < 0 ? -1 : 0;
+            text.erase(0, at), at = 0;
+            char b[32768];
+            const ssize_t n = read(out, b, sizeof b);
+            if (n > 0) text.append(b, n);
+            else if (n == 0 || (errno != EAGAIN && errno != EINTR)) return -1;
+        }
+    }
+} static gCard;
+
 // 先算几个早已核对过的星系（后四个在别的银河），再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
 static std::string proveWreck(char *sys, uint64_t from) {   // from 是起点所在的银河
     const uint64_t here = H.system(sys) & 0xFFFFFFFFFFFFFull;
@@ -2085,7 +2154,11 @@ static bool wrecksOn(char *in, uint64_t code) {   // 这颗行星上有没有坠
 }
 static void wreckFrame() {
     auto &s = gWreck;
-    if (!s.on || *seekWait(s.polled)) return;
+    if (!gCard.gone.empty()) gCard.tidy();
+    if (!s.on) return;
+    const bool wait = *seekWait(s.polled);
+    if (s.card) gCard.hold(wait);
+    if (wait) return;
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
     if (!sys) return;
     memcpy(gMaker, sys + kGenerator, sizeof gMaker);
@@ -2110,6 +2183,32 @@ static void wreckFrame() {
         if (!s.problem.empty()) { s.on = false; say("找拦截机停止：%s", s.problem.c_str()); }
     };
     for (uint64_t begin = micros(); s.on && s.total() < s.taken + kWreckAhead && micros() - begin < seekTime();) {
+        if (s.card) {
+            std::string l;
+            const int got = gCard.line(l);
+            if (!got) return;
+            const char *c = l.c_str() + 1;
+            char *end;
+            if (got > 0 && l[0] == 'H') {
+                const uint64_t system = strtoull(c, &end, 16);
+                std::vector<uint64_t> seeds;
+                while (*end) { c = end; const uint64_t seed = strtoull(c, &end, 16); if (end == c) break; seeds.push_back(seed); }
+                const uint32_t v = static_cast<uint32_t>(system);
+                const float x = (static_cast<int32_t>(v << 20) >> 20) - s.x, z = (static_cast<int32_t>(v << 8) >> 20) - s.z, y = static_cast<int8_t>(v >> 24) - s.y;
+                if (systemExists(system)) look(system, (system >> 32 & 0xFF) == s.galaxy ? sqrtf(x * x + y * y + z * z) * kVoxelLight : -1, &seeds);   // 别的银河谈不上多远，记成 -1
+                continue;
+            }
+            unsigned long long row;
+            int step;
+            if (got > 0 && l[0] == 'Z' && sscanf(c, "%d %llu %lf", &step, &row, &s.rate) == 3) {
+                s.zones += (static_cast<uint64_t>(step - s.step) << 32) + row - s.row, s.step = step, s.row = row;
+                continue;
+            }
+            if (got > 0 && l[0] == 'D') s.step = s.steps, s.row = 0, s.over = true;
+            else s.problem = "显卡搜索停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")) + "。可以点“接着找”，或改用快速找", say("%s", s.problem.c_str());
+            s.on = false, gCard.stop();
+            return;
+        }
         if (s.quick) {
             auto &w = gSweep;
             if (!w.now) {
@@ -2144,10 +2243,17 @@ static std::string wreckState(const Args &a) {
     const size_t from = id == s.id ? std::max(0, since) : 0;
     s.taken = std::min(from, s.total());
     const size_t first = std::max(s.taken, s.dropped);       // 这次从第几艘给起
-    char b[320];
+    char b[480];
     snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":%.0f,\"total\":%zu,\"first\":%zu,\"end\":%s,\"resumed\":%s,\"quick\":%s,\"zones\":%llu,\"mark\":\"%d,%zu,%llu\",\"galaxy\":%d,\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.quick ? s.far : s.light(), s.total(), first, (s.quick ? s.over : s.ended()) ? "true" : "false", s.resumed ? "true" : "false",
              s.quick ? "true" : "false", static_cast<unsigned long long>(s.zones), s.shell, s.busy() ? s.at - 1 : s.at, static_cast<unsigned long long>(s.quick ? s.zones : s.systems), static_cast<int>(s.galaxy));
-    std::string out = b + quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
+    std::string out = b;
+    if (s.card) {                                            // 进度另记：第几步、这一步算到第几个星区；card 是现在在扫哪个银河、是不是在找紫色、这个银河扫了几成、一共几步
+        const int step = std::min(s.step, s.steps - 1), violet = s.star.none() || s.star[4] ? s.galaxies : 0;
+        snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"systems\":%llu,\"light\":0,\"total\":%zu,\"first\":%zu,\"end\":%s,\"resumed\":%s,\"quick\":true,\"zones\":%llu,\"mark\":\"%d,%llu,%llu\",\"galaxy\":%d,\"card\":{\"galaxy\":%d,\"purple\":%s,\"part\":%.4f,\"step\":%d,\"steps\":%d,\"rate\":%.0f},\"wait\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.systems), s.total(), first, s.over ? "true" : "false", s.resumed ? "true" : "false", static_cast<unsigned long long>(s.zones),
+                 s.step, static_cast<unsigned long long>(s.row), static_cast<unsigned long long>(s.zones), static_cast<int>(s.galaxy), static_cast<int>(s.galaxy + step % s.galaxies) & 0xFF, step < violet ? "true" : "false", s.over ? 1. : s.row * 0x1p-32, step + 1, s.steps, s.rate);
+        out = b;
+    }
+    out += quote(s.on ? seekWait(s.polled) : "") + ",\"problem\":" + quote(s.problem) + ",\"from\":" + quote(s.from) + ",\"list\":[";
     for (size_t i = first; i < s.total() && i < first + 1000; i++) {   // 编号、距离、外观种子、恒星颜色、哪几颗行星上有
         const Wreck &w = s.found[i - s.dropped];
         snprintf(b, sizeof b, "%s[\"%014llX\",%.0f,\"%016llX\",%d,%d]", i > first ? "," : "", static_cast<unsigned long long>(w.system), w.light, static_cast<unsigned long long>(w.seed), w.star, w.planets);
@@ -2155,16 +2261,29 @@ static std::string wreckState(const Args &a) {
     }
     return out + "]}";
 }
+static bool runCard() {   // 从记着的进度开始用显卡找
+    auto &s = gWreck;
+    char from[24];
+    snprintf(from, sizeof from, "%llX", static_cast<unsigned long long>(s.galaxy << 32 | voxelOf(s.x, s.y, s.z)));
+    Wants usual = s.star;
+    usual.reset(4);
+    if (!gCard.start({from, std::to_string(s.step), std::to_string(s.row), s.star.none() || s.star[4] ? "1" : "0", s.star.none() || usual.any() ? "1" : "0", std::to_string(s.galaxies), s.look, s.paint})) return false;
+    if (s.full) gCard.tell('f');
+    return true;
+}
 static std::string wreckSet(const Args &a) {
     auto &s = gWreck;
     if (!gWreckProblem.empty()) return fail("与当前游戏版本不兼容，找拦截机已停用：" + gWreckProblem);
-    if (a.count("stop")) { s.on = false; if (s.quick) gSweep.go(false); return wreckState(a); }
+    if (a.count("stop")) { s.on = false; if (s.card) gCard.hold(true); else if (s.quick) gSweep.go(false); return wreckState(a); }
+    if (a.count("full") && !a.count("start")) { s.full = a.at("full") == "1"; if (s.card) gCard.tell(s.full ? 'f' : 'h'); return wreckState(a); }
     if (!playing()) return fail("还没有进入存档，或者正在加载");
     if (a.count("more")) {
-        if (!s.id || !s.problem.empty()) return fail("还没有开始找");
-        if (s.quick ? s.over : s.ended()) return fail("已经找遍了起点周围 5 万光年");
+        if (!s.id || (!s.problem.empty() && !s.card)) return fail("还没有开始找");
+        s.problem.clear();
+        if (s.quick ? s.over : s.ended()) return fail(s.card ? "要找的银河系已经全部扫完" : "已经找遍了起点周围 5 万光年");
         s.on = true;
-        if (s.quick) gSweep.go(true);
+        if (s.card) { if (gCard.pid) gCard.hold(false); else if (!runCard()) return s.on = false, fail("显卡搜索程序打不开"); }
+        else if (s.quick) gSweep.go(true);
         return wreckState(a);
     }
     char *sys = *reinterpret_cast<char **>(G.simulation(G.app) + 0x258000 + kSystem);
@@ -2177,26 +2296,38 @@ static std::string wreckSet(const Args &a) {
             if (c < '0' || c > '4') return fail("恒星颜色不正确");
             star.set(c - '0');
         }
-    std::shared_ptr<const Filter> looks;                      // 带着筛法就是快速找
+    std::shared_ptr<const Filter> looks;                      // 带着筛法就是快速找，另带 card 就是用显卡找
+    auto text = [&](const char *key) { auto i = a.find(key); return i == a.end() ? std::string() : i->second; };
     if (a.count("quick") || a.count("paint")) {
-        auto text = [&](const char *key) { auto i = a.find(key); return i == a.end() ? std::string() : i->second; };
         looks = std::make_shared<const Filter>(text("quick"), text("paint"));
         if (!looks->ok()) return fail("样子的条件读不懂，请刷新面板再试");
     }
+    const bool card = a.count("card");
+    if (card && !looks) return fail("用显卡找要先选样子或颜色");
+    const int galaxies = text("card") == "1" ? 1 : 256;       // 1 是只找这个银河系，否则一个接一个找遍
+    Wants plain = star;
+    plain.reset(4);
+    const int steps = galaxies * ((star.none() || star[4]) + (star.none() || plain.any()));
     int shell = 0;
     unsigned long long at = 0, seen = 0;
     auto mark = a.find("mark");                              // 上次的进度：第几圈、圈里第几个星区、看过多少个星系
     const bool marked = mark != a.end();
-    if (marked && (sscanf(mark->second.c_str(), "%d,%llu,%llu", &shell, &at, &seen) != 3 || shell < 0 || shell > kSeekFar || !a.count("from"))) return fail("上次的进度读不懂，请重新找");
+    if (marked && (sscanf(mark->second.c_str(), "%d,%llu,%llu", &shell, &at, &seen) != 3 || shell < 0 || (card ? shell >= steps || at >> 32 : shell > kSeekFar) || !a.count("from"))) return fail("上次的进度读不懂，请重新找");
     uint64_t code;
     std::string from, bad = seekStart(sys, a, code, from);
     if (bad.empty()) bad = proveWreck(sys, code >> 32 & 0xFF);
     if (!bad.empty()) return fail(bad);
     const int id = s.id;
-    gSweep.go(false);
+    gSweep.go(false), gCard.stop();
     s = {};
     s.id = id + 1, s.on = true, s.from = from, s.star = star, s.quick = looks != nullptr;
     walkFrom(s, code);
+    if (card) {
+        s.card = true, s.galaxies = galaxies, s.steps = steps, s.full = text("full") == "1", s.look = text("quick"), s.paint = text("paint");
+        if (marked) s.resumed = true, s.step = shell, s.row = at, s.zones = seen;
+        if (!runCard()) return s.on = false, fail("显卡搜索程序打不开，请重新编译或改用快速找");
+        return wreckState(a);
+    }
     if (marked) {                                            // 从上次那个星区重新走起，少量星系会再看一遍，但不会漏
         s.resumed = true, (s.quick ? s.zones : s.systems) = seen;
         if (shell) s.shell = shell, nextShell(s);

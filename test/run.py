@@ -51,7 +51,7 @@ subprocess.run(["clang++", "-std=c++17", "-O1", "-arch", "arm64", "-Wl,-export_d
 # 与真实游戏一样打开强化运行时保护，权限也相同，保证接入办法在这种保护下行得通
 open(T + "/rights", "w").write('<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.cs.allow-dyld-environment-variables</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>')
 subprocess.run(["codesign", "-f", "-s", "-", "-o", "runtime", "--entitlements", T + "/rights", exe], check=True, capture_output=True)
-shutil.copy(R + "/launch", inst); shutil.copy(R + "/build/nmslive.dylib", inst + "/build"); shutil.copytree(R + "/web", inst + "/web")
+shutil.copy(R + "/launch", inst); shutil.copy(R + "/build/nmslive.dylib", inst + "/build"); shutil.copy(R + "/build/nmsgpu", inst + "/build"); shutil.copytree(R + "/web", inst + "/web")
 KEEP = 1200   # 模拟时把“早先取走的留多少艘”调小，好试丢弃
 env = {"NMS_LIVE_KEEP": str(KEEP), "HOME": T, "PATH": "/usr/bin:/bin", "NMS_LIVE_MOCK": "1", "NMS_LIVE_PORT": str(PORT), "NMS_LIVE_SAVES": T + "/saves", "NMS_LIVE_LOG": T + "/log", "NMS_LIVE_TEXT_AUTO": "晨星号·二型"}
 log = lambda: open(T + "/log").read()
@@ -456,6 +456,39 @@ try:
     r, got = wreck({"from": "10BE02804D0E", "star": "4", "quick": "1.2.-1.-1"}, 1, 2); a = rate(); wcall({"stop": 1}); b = rate(); ok("快速找：一艘都不合时不停地往外找，不拖慢游戏", not got and r["zones"] > 20000 and a >= b * .5, (r["zones"], a, b))
     ids = ".".join(map(str, range(64))); paint = f"100.{ids}." + ".".join(["0.0"] * 2 + ["f" * 16 + "." + "f" * 16] + ["0.0"]); coat = lambda g: (lambda r: [next(r) for _ in range(4)][3] * 4 >> 32)(dice(int(g[2], 16)))
     want = [g for g in slow if g[1] < far and fit(g) and coat(g) == 2]; r, fast = wreck({"from": "10BE02804D0E", "quick": RULE, "paint": paint}, len(want) + 5, 40); wcall({"stop": 1}); got = [g for g in fast if g[1] < far]; ok("快速找：颜色也能先筛，不漏不多", len(want) > 5 and got == want, (len(want), len(got)))
+    # 显卡找：从起点那个星区的编号往后数，结果应当和逐个算的一样，不管远近
+    if subprocess.run([R + "/build/nmsgpu", "0", "0", "0", "1", "0", "1", "1.2.-1.-1", "", "0"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.startswith("E "): print("跳过  显卡找（这台电脑没有能用的显卡）")
+    else:
+        def ahead(ns, many, gal=0, most=60):
+            out = []
+            for i in range(many):
+                v = gal << 32 | (home + i & 0xFFFFFFFF)
+                for n in ns(v & 0xFFFFFFFF):
+                    if mix(n << 40 | v, 13) % 8 == 7: continue
+                    bad = sum(1 << j - 1 for j in range(1, 5) if mix(j << 52 | n << 40 | v, 5) % 4 == 3 and mix(j << 52 | n << 40 | v, 12) % 8 in (1, 2, 3, 5)); seed = f"{look(n << 40 | v):016X}"
+                    if bad and fit([0, 0, seed]): out.append([f"{n << 40 | v:014X}", seed, bad])
+                if len(out) >= most: break
+            return out[:most]
+        short = lambda l: [[g[0], g[2], g[4]] for g in l]; violet = lambda v: range(0x3E9, 0x3EE); C = {"from": "10BE02804D0E", "quick": RULE, "card": 1}
+        want = ahead(violet, 6000); r, got = wreck({**C, "star": "4"}, 60); wcall({"stop": 1}); ok("显卡找：紫色星系不漏不多", len(want) == 60 and short(got)[:60] == want and r["card"]["purple"] and r["quick"], (len(want), len(got), short(got)[:2], want[:2], r.get("error"), r.get("problem")))
+        ok("显卡找：离起点的距离对", all(abs(g[1] - 400 * abs((int(g[0][-3:], 16) ^ 0x800) - (home & 0xFFF ^ 0x800))) < 1 for g in got[:60] if int(g[0][6:11], 16) == home >> 12), got[:3])
+        want = ahead(violet, 6000, 9); r, got = wreck({**C, "star": "4", "galaxy": 9, "card": "all"}, 60); wcall({"stop": 1}); ok("显卡找：能从别的银河开始", short(got)[:60] == want and r["card"]["galaxy"] == 9 and r["card"]["steps"] == 256, (len(got), r.get("card")))
+        want = [g for g in ahead(lambda v: range(1, count(v) + 1), 60, most=200) if (int(g[0][:4], 16) * 7 + int(g[0][-2:], 16)) % 4 in (1, 2)][:60]; r, got = wreck({**C, "star": "1,2"}, 200, 40); wcall({"stop": 1})
+        ok("显卡找：别的颜色也不漏不多，合条件的多到装不下时也对", len(want) > 20 and short(got)[:len(want)] == want and not r["card"]["purple"], (len(want), len(got), short(got)[:2], want[:2], r.get("card"), r.get("problem")))
+        r, one = wreck({**C, "star": "4"}, 60); b = wcall({"stop": 1, "id": r["id"], "since": len(one)}); one += b["list"]; time.sleep(.3); d = wcall({"id": r["id"], "since": len(one)}, "GET"); ok("显卡找：能停止", not d["on"] and d["mark"] == b["mark"] and d["total"] == b["total"], (b["mark"], d["mark"]))
+        c = wcall({"more": 1, "id": r["id"], "since": len(one)}); time.sleep(.5); c = wcall({"id": r["id"], "since": len(one)}, "GET"); wcall({"stop": 1}); ok("显卡找：停了能接着找，不重复", len(c["list"]) > 5 and not {g[0] for g in c["list"]} & {g[0] for g in one}, len(c["list"]))
+        NONE = {"from": "10BE02804D0E", "quick": "1.2.-1.-1", "star": "4", "card": 1, "full": 1}; LONG = {**NONE, "star": "1"}; r, _ = wreck(LONG, 1, 1); b = wcall({"stop": 1}); at = b["mark"].split(","); r2, _ = wreck({**LONG, "mark": b["mark"]}, 1, .5); wcall({"stop": 1})
+        ok("显卡找：重启后能接着上次的进度", int(at[1]) > 0 and r2["resumed"] and int(r2["mark"].split(",")[1]) >= int(at[1]), (b["mark"], r2.get("mark"), r2.get("error")))
+        a = rate(); r, _ = wreck(NONE, 1, 60); ok("显卡找：一个银河扫完就结束", not r["on"] and r["end"] and r["card"]["part"] == 1 and r["zones"] == 1 << 32, r); ok("显卡找：扫完以后不能接着找", "扫完" in wcall({"more": 1}).get("error", ""))
+        running = lambda: subprocess.run(["pgrep", "-f", inst + "/build/nmsgpu"], capture_output=True, text=True).stdout.split()
+        def soon(test):
+            for _ in range(40):
+                if test(): return True
+                time.sleep(.05)
+        r, _ = wreck({**LONG, "card": "all"}, 1, .5); ok("显卡找：同时只开一个程序", len(running()) == 1, running()); subprocess.run(["kill", *running()]); ok("显卡找：显卡程序没了会说明", soon(lambda: "显卡搜索停了" in wcall({}, "GET")["problem"]) and not wcall({}, "GET")["on"], wcall({}, "GET")); c = wcall({"more": 1}); time.sleep(.4); d = wcall({}, "GET"); ok("显卡找：没了以后能接着找", d["on"] and not d["problem"] and d["zones"] >= r["zones"], (r["zones"], d)); b = wcall({"full": 0}); ok("显卡找：能随时改用几成", b["ok"] and b["on"], b)
+        r, _ = wreck({"from": "10BE02804D0E", "quick": RULE}, 5); ok("显卡找：改用快速找时显卡程序就退出", soon(lambda: not running()) and r["quick"] and "card" not in r, running()); wcall({"stop": 1})
+        os.rename(inst + "/build/nmsgpu", inst + "/build/x"); ok("显卡找：没有显卡程序时直接说明", "打不开" in wcall({"start": 1, **C}).get("error", "") and not wcall({}, "GET")["on"]); os.rename(inst + "/build/x", inst + "/build/nmsgpu")
+        ok("显卡找：没选样子不能找", "先选样子" in wcall({"start": 1, "card": 1}).get("error", "")); ok("显卡找：拒绝超出范围的进度", "进度" in wcall({"start": 1, **NONE, "mark": "1,0,0"}).get("error", "") and "进度" in wcall({"start": 1, **NONE, "mark": "0,4294967296,0"}).get("error", ""))
     for q in ("x", "100", f"100.{ids}", f"100.{ids}.1", f"2000.{ids}.1.1", f"100.{ids}.g.1"): ok(f"快速找：拒绝读不懂的颜色 {q[:6]}…{q[-4:]}", "读不懂" in wcall({"start": 1, "paint": q}).get("error", ""), q[-20:])
     for q in ("", "x", "1.4.0", "0", "1.0", "1.1.0.5", "1.1.-3", "99999999999.1", "1." * 5000 + "1"): ok(f"快速找：拒绝读不懂的条件 {q[:12]}", "读不懂" in wcall({"start": 1, "quick": q}).get("error", ""), q[:20])
     ok("没有面板标记不能找拦截机", http("/api/wreck?start=1", "POST")[0] == 403)
@@ -584,6 +617,8 @@ try:
     ok("面板与物品库可访问", http("/")[0] == 200 and len(json.loads(http("/items.json")[1])) > 5000)
     ok("不能读取其他文件", http("/../log")[0] == 404)
     page = http("/")[1]; names = re.findall(r"^(?:async )?function (\w+)|^(?:let|const|class) (\w+)", page, re.M); names = [a or b for a, b in names]; twice = {n for n in names if names.count(n) > 1}; ok("页面里没有重名的函数（后面的会悄悄盖掉前面的）", len(names) > 80 and not twice, twice)
+    if shutil.which("node"):
+        open(T + "/page.js", "w").write("\n".join(re.findall(r"<script[^>]*>(.*?)</script>", page, re.S))); r = subprocess.run([shutil.which("node"), "--check", T + "/page.js"], capture_output=True, text=True); ok("面板的脚本没有写错（重名、漏括号会让整个面板打不开）", r.returncode == 0, r.stderr[:300])
     ok("游戏仍在运行", p.poll() is None)
     if keep:
         print(f"模拟面板 http://127.0.0.1:{PORT} 进程 {p.pid}", flush=True); p.wait()

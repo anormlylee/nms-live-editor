@@ -38,6 +38,9 @@ class Leap {
     uint64_t far = 1;
     static uint64_t times(uint64_t a, uint64_t b) { return static_cast<unsigned __int128>(a) * b % kMod; }
 public:
+    uint64_t power() const { return far; }
+    static uint64_t ratio(uint64_t power) { return static_cast<uint64_t>((static_cast<unsigned __int128>(power) << 64) / kMod); }   // 显卡没有 128 位的数，取余要靠它
+    static uint64_t spread(uint64_t x, uint64_t power) { return times(x << 40, power); }   // 星系号落在进位的第 8 位起，先各算好，用时相加
     explicit Leap(int steps) { for (int i = 0; i <= steps; i++) far = times(far, kMul); }
     // 跳过 steps 个之后的那一个，value 就是它的值
     Dice dice(uint64_t seed) const {
@@ -104,10 +107,40 @@ class Looks {
         for (int i = 0; i < n; i++) if (!fits(*later[i].list, Dice::blend(later[i].low, later[i].high))) return false;
         return true;
     }
+    // 同一张表写成显卡程序里的一个函数，判断和 fits 完全一样。返回函数的编号
+    static int write(const List &l, std::string &out, int &made) {
+        std::string keep, body, last;
+        int kept = 0;
+        for (auto &g : l.groups) {
+            body += "  go(d);";
+            const std::string pick = "mulhi(d.v," + std::to_string(g.size()) + "u)";
+            const bool plain = std::all_of(g.begin(), g.end(), [&](const Option &o) { return o.dead || (o.kids.empty() && !o.skip); });
+            if (plain && std::none_of(g.begin(), g.end(), [](const Option &o) { return o.dead; })) { body += "\n"; continue; }
+            body += "switch(" + pick + "){";
+            for (size_t i = 0; i < g.size(); i++) {
+                const Option &o = g[i];
+                if (o.dead) continue;                        // 没写到的都算不合
+                body += "case " + std::to_string(i) + "u:";
+                if (o.skip) body += "skip(d," + std::to_string(2 * o.skip) + "u);";
+                for (auto &k : o.kids) {
+                    if (k.groups.empty()) { body += "go(d);go(d);"; continue; }
+                    const std::string n = std::to_string(kept++), f = std::to_string(write(k, out, made));
+                    keep += "  uint2 k" + n + "=0;bool h" + n + "=false;\n";
+                    body += "go(d);k" + n + ".x=d.v;go(d);k" + n + ".y=d.v;h" + n + "=true;";
+                    last += "  if(h" + n + "&&!look" + f + "(k" + n + ".x,k" + n + ".y))return false;\n";
+                }
+                body += "break;";
+            }
+            body += "default:return false;}\n";
+        }
+        out += "inline bool look" + std::to_string(made) + "(uint a,uint b){D d=sow(blend(a,b));\n" + keep + body + last + "  return true;}\n";
+        return made++;
+    }
 public:
     explicit Looks(const std::string &text) { const char *c = text.c_str(); int left = 4000; good = parse(c, root, 0, left) && !*c && !root.groups.empty(); }
     bool ok() const { return good; }
     bool fits(uint64_t seed) const { return fits(root, seed); }
+    std::string metal() const { std::string out; int made = 0; const int f = write(root, out, made); return out + "inline bool looks(uint a,uint b){return look" + std::to_string(f) + "(a,b);}\n"; }
 };
 
 // 面板按主色副色编好的筛法：先是抽到要用的调色板之前要跳过几个随机数，再是调色板 64 格各是第几号颜色，
@@ -155,6 +188,18 @@ public:
         for (int k = 0; k < 64 && ids[slot] == base; k++) slot = (slot + 1) & 63;   // 两个颜色不会一样
         return c.over >> ids[slot] & 1;
     }
+    std::string metal() const {                              // 显卡程序里的写法，判断和 fits 完全一样
+        std::string out = "constant uint kSlot[64]={", base, over;
+        for (int id : ids) out += std::to_string(id) + ",";
+        for (auto &c : coats) base += std::to_string(c.base) + "ul,", over += std::to_string(c.over) + "ul,";
+        const std::string n = std::to_string(coats.size());
+        return out + "};\nconstant ulong kBase[" + n + "]={" + base + "},kOver[" + n + "]={" + over + "};\n"
+            "inline bool paint(uint a,uint b){D s=sow(blend(a,b)),d=s;skip(d,4u);uint w=uint(" + n + ".0f*(float(d.v)*2.3283064365386963e-10f));if(w>=" + n + "u)return true;\n"
+            "  ulong base=kBase[w],over=kOver[w];if(!base||!over)return false;if(!~base&&!~over)return true;\n"
+            "  ulong r=leap(ulong(s.c)<<32|s.v," + std::to_string(leap.power()) + "ul," + std::to_string(Leap::ratio(leap.power())) + "ul);D p{uint(r),uint(r>>32)};\n"
+            "  uint t=p.v>>29<<3;go(p);t|=p.v>>29;uint c=kSlot[t];if(!(base>>c&1ul))return false;if(!~over)return true;\n"
+            "  go(p);t=p.v>>29<<3;go(p);t|=p.v>>29;for(uint k=0;k<64u&&kSlot[t]==c;k++)t=(t+1u)&63u;return over>>kSlot[t]&1ul;}\n";
+    }
 };
 
 // 样子和颜色合起来的筛法，两样至少有一样
@@ -168,12 +213,17 @@ public:
     }
     bool ok() const { return (looks || paint) && (!looks || looks->ok()) && (!paint || paint->ok()); }
     bool fits(uint64_t seed) const { return (!looks || looks->fits(seed)) && (!paint || paint->fits(seed)); }
+    std::string metal() const {
+        return (looks ? looks->metal() : "") + (paint ? paint->metal() : "") + "inline bool fits(uint a,uint b){return " + (looks ? "looks(a,b)" : "true") + (paint ? "&&paint(a,b)" : "") + ";}\n";
+    }
 };
 
 // 一个星系可能的外观种子里，合条件的逐个交给 found
 class Guess {
+public:
     static constexpr int kFixed = 125;                       // 紫色星系取外观种子前总共用掉这么多个随机数
     static constexpr int kLeast = 200, kMost = 2300;         // 普通星系的：真游戏五十多万个星系里是 273 到 2018，两头再放宽些
+private:
     const Leap leap{kFixed};
 public:
     static constexpr uint64_t kPurple = 1000, kPurpleEnd = 1128;   // 紫色一段的编号。每个星区最多六十几个；最前面的 1000 号步数和普通星系一样会变
