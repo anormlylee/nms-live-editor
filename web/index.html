@@ -698,7 +698,7 @@ const cardAt=c=>`${galaxyName(c.galaxy)}的${c.purple?'紫色':'其他颜色'}�
 function cardSay(){
   const p=planOf(wreckRule().rule),many=hunt.star.length&&!hunt.star.includes(4)?0:2**32*64*.68/oneIn(p)*(hunt.wide?256:1),where=hunt.wide?' 256 个银河系':'这个银河系'
   if(many>1e6)return'这样的样子很常见，用“快速找”就够了，还能由近到远找。显卡找适合平均几亿艘才有一艘的搭配。'
-  return'用显卡直接扫整个银河系，不管远近，适合平均几亿艘才有一艘的搭配。'+(many?`先扫紫色星系，一个银河系只要几十秒；估计${where}的紫色星系里${many<1?`有一艘的可能约 ${Math.max(1,Math.round(100*(1-Math.exp(-many))))}%`:`有 ${about(many)}艘`}。`:'没有选紫色：')+(hunt.star.length===1&&hunt.star[0]===4?'':'其他颜色的星系每个要试两千多次，一个银河系要几十个小时'+(many?'，排在紫色全部扫完之后。':'。'))
+  return'用显卡直接扫整个银河系，不管远近，适合平均几亿艘才有一艘的搭配。'+(many?`先扫紫色星系，一个银河系通常不到一分钟；估计${where}的紫色星系里${many<1?`有一艘的可能约 ${Math.max(1,Math.round(100*(1-Math.exp(-many))))}%`:`有 ${about(many)}艘`}。`:'没有选紫色：')+(hunt.star.length===1&&hunt.star[0]===4?'':'其他颜色的星系每个要试两千多次，一个银河系要几十个小时'+(many?'，排在紫色全部扫完之后。':'。'))
 }
 const moreWreck=()=>wreck?.full&&hunt.enough?`再找 ${hunt.enough} 艘`:'接着找'
 // 缩略图：逐张画，只画正看得见的，画过的留着
