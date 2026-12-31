@@ -270,6 +270,17 @@ try:
     ok("聊天框收到中文", chat == "晨星号·二型", chat)
     ok("聊天框自检通过", json.loads(http("/api/status")[1])["chatInput"])
     game(("chat", 0, -1, 0, 0, 0))
+    # 好友码：不弹小窗，用游戏自己的键盘；它和聊天框共用“键盘文字输入中”，也不能误弹聊天小窗
+    chats = log().count("聊天框确认输入")
+    game(("type", 0, -1, 0, 0, 3)); time.sleep(.3)
+    ok("输好友码时不弹小窗", "输入好友码，不弹小窗" in log() and open(T + "/typed").read() == typed, log()[-400:])
+    ok("输好友码时不误弹聊天小窗", log().count("聊天框确认输入") == chats, log()[-400:])
+    game(("leave", 0, -1, 0, 0, 0)); time.sleep(.3)
+    ok("退出好友码页面时也不误弹", log().count("聊天框确认输入") == chats, log()[-400:])
+    game(("chat", 0, -1, 0, 0, 0)); time.sleep(.1); game(("chat", 0, -1, 0, 0, 1)); time.sleep(.5)
+    ok("输过好友码后聊天框照常弹", log().count("聊天框确认输入") == chats + 1 and open(T + "/chat").read() == chat * 2, log()[-400:])
+    game(("chat", 0, -1, 0, 0, 0)); game(("type", 0, -1, 0, 0, 1)); time.sleep(.5)
+    ok("输过好友码后命名框照常弹", open(T + "/typed").read() == typed * 2, open(T + "/typed").read())
     # 货币
     cash = lambda **k: json.loads(http("/api/money?" + urllib.parse.urlencode(k), "POST", {"X-NMS-Live": "1"})[1])
     wallet = lambda: json.loads(http("/api/state")[1])["money"]

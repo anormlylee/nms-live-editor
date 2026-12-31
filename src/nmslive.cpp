@@ -2370,7 +2370,13 @@ static char *(*gInputManager)(void *);
 static std::string gChatTyped;            // 小窗刚给出、还没开始放进列表的文字
 static std::u32string gChatPending;       // 还没放进列表的字，列表满了就等下一帧（只在游戏线程读写）
 static bool gChatOpen;
+static bool gOwnTyping;                 // 这次键盘输入是命名框那类组件在用（输好友码），不是聊天框
 
+// 只认游戏的输入组件：714 号回调、对象指向自己、处理函数是“收到输入结束”
+static bool textInput(char *p) {
+    return *reinterpret_cast<int *>(p + 0xC) == kTextCallback && *reinterpret_cast<char **>(p + 0x10) == p &&
+           *reinterpret_cast<void **>(p + 0x18) == reinterpret_cast<void *>(gTextReceived) && !*reinterpret_cast<int64_t *>(p + 0x20);
+}
 static void my_RegisterCallback(void *cb, int id) {
     SteamAPI_RegisterCallback(cb, id);
     if (id != kTextCallback) return;
@@ -2423,12 +2429,22 @@ static std::u32string decodeUtf8(const std::string &s) {
     return r;
 }
 
+// 正在用游戏自己的键盘打字的输入组件。只有放行的好友码会这样，它和聊天框共用“键盘文字输入中”
+static bool ownKeyboard() {
+    std::lock_guard<std::mutex> g(gTextLock);
+    for (char *p : gTextInputs)
+        if (textInput(p) && *reinterpret_cast<int *>(p + kTextWaiting) == 1 && p[kTextOwnKeyboard]) return true;
+    return false;
+}
+
 // 每帧：聊天框刚打开就弹小窗；小窗给出文字后，能放多少放多少，剩下的下一帧接着放
 static void chatFrame() {
     if (!gChatProblem.empty() || !gTextProblem.empty()) return;
     char *im = gInputManager(G.app);
     if (!im) return;
     bool open = im[kKeyboardText] == 1, was = gChatOpen;
+    gOwnTyping = open && (gOwnTyping || ownKeyboard());   // 退出好友码页面时游戏先放掉组件、后清标记，所以要记到标记清掉为止
+    open = open && !gOwnTyping;
     gChatOpen = open;
     if (!open) {
         if (pthread_main_np() && gPanelFor == 2 && textVisible()) textCancel();   // 聊天框在游戏里关掉了
@@ -2451,7 +2467,14 @@ static void chatFrame() {
     gChatPending.erase(0, n);
     if (gChatPending.empty()) say("聊天框文字已全部交给游戏");
 }
+// 好友码只有字母和数字，不需要输入法，留给游戏自己的输入框。按游戏的文字编号认，换语言也认得；游戏只留标题的前 63 字节
+static bool friendCode(const char *title) {
+    static const char key[] = "UI_INPUT_FRIEND_CODE_ALT";
+    const char *t = G.translate && title ? G.translate(G.language, key, nullptr) : nullptr;
+    return t && *t && strcmp(t, key) && !strncmp(title, t, 63);
+}
 static bool my_ShowText(void *, int, int, const char *title, uint32_t max, const char *text) {
+    if (friendCode(title)) return say("输入好友码，不弹小窗，用游戏自己的输入框"), false;
     say("游戏请求输入文字：%s，最多 %u 字", title ? title : "", max);
     auto *a = new TextAsk{title ? title : "", text ? text : "", static_cast<int>(max)};
     if (pthread_main_np()) askText(a);
@@ -2564,10 +2587,8 @@ static void textFrame() {   // 每帧执行，在游戏线程
     uint32_t length;
     {
         std::lock_guard<std::mutex> g(gTextLock);
-        for (char *p : gTextInputs)   // 只认游戏的输入组件：714 号回调、对象指向自己、处理函数是“收到输入结束”
-            if (*reinterpret_cast<int *>(p + 0xC) == kTextCallback && *reinterpret_cast<char **>(p + 0x10) == p &&
-                *reinterpret_cast<void **>(p + 0x18) == reinterpret_cast<void *>(gTextReceived) && !*reinterpret_cast<int64_t *>(p + 0x20) && waitingForSteam(p))
-                waiting.push_back(p);
+        for (char *p : gTextInputs)
+            if (textInput(p) && waitingForSteam(p)) waiting.push_back(p);
         state = gTypedState;
         gTypedState = 0;
         length = static_cast<uint32_t>(gTyped.size() + 1);

@@ -126,7 +126,7 @@ struct StatName { int id; const char *name; };
 extern __attribute__((visibility("default"))) StatName kpacStatsTypeNameList[209]; StatName kpacStatsTypeNameList[209] = {{11, "S_DAMAGE"}, {12, "S_HEAT"}, {13, "S_RANGE"}};
 __attribute__((visibility("default"), used)) char gLang[8] __asm__("__ZZN18cTkLanguageManager11GetInstanceEvE16gLanguageManager");
 struct cTkLanguageManagerBase { X const char *Translate(char const *, char const *) const; };
-const char *cTkLanguageManagerBase::Translate(char const *s, char const *) const { return reinterpret_cast<const char *>(this) != gLang ? "翻译对象不对" : !strncmp(s, "RUINED", 6) ? (s[strlen(s) - 1] <= (strstr(s, "LUSH") || strstr(s, "HOT") || strstr(s, "DUST") ? '4' : '3') ? "遗迹" : s) : !strcmp(s, "S_DAMAGE") ? "伤害" : !strcmp(s, "S_HEAT") ? "散热" : "范围"; }
+const char *cTkLanguageManagerBase::Translate(char const *s, char const *) const { return reinterpret_cast<const char *>(this) != gLang ? "翻译对象不对" : !strncmp(s, "RUINED", 6) ? (s[strlen(s) - 1] <= (strstr(s, "LUSH") || strstr(s, "HOT") || strstr(s, "DUST") ? '4' : '3') ? "遗迹" : s) : !strcmp(s, "UI_INPUT_FRIEND_CODE_ALT") ? "请输入朋友的《No Man's Sky》好友代码（一共四组字母和数字）" : !strcmp(s, "S_DAMAGE") ? "伤害" : !strcmp(s, "S_HEAT") ? "散热" : "范围"; }
 struct cTkCurveFunction { X static float Calculate(float, eCurve); };
 float cTkCurveFunction::Calculate(float x, eCurve c) { return c == 1 ? x * x : c == 2 ? 1 - (1 - x) * (1 - x) : x; }
 __attribute__((visibility("default"), used)) char gGcPlayerGlobals[0x2000];
@@ -351,7 +351,12 @@ struct cGcFrontendTextInput {
     char gap[0x678 - 0x28]; int state; char gap2[0xDFC - 0x67C]; bool own; int no;
     cGcFrontendTextInput(int n) : vt(nullptr), flags(0), id(714), obj(this), fn(&cGcFrontendTextInput::OnTextInputReceived), state(0), own(true), no(n) { SteamAPI_RegisterCallback(this, 714); }
     ~cGcFrontendTextInput() { SteamAPI_UnregisterCallback(this); }
-    void Start() { state = 0; own = !SteamUtils()->ShowGamepadTextInput(0, 0, "重命名飞船", 42, "旧名字"); state = 1; }
+    void Start(bool friends) {   // 标题像游戏那样只留 63 字节；Steam 不接就用自己的键盘，和聊天框一样把 0x38 设成 1
+        char title[64] = "重命名飞船";
+        if (friends) strncpy(title, reinterpret_cast<cTkLanguageManagerBase *>(gLang)->Translate("UI_INPUT_FRIEND_CODE_ALT", nullptr), 63), title[63] = 0;
+        state = 0; own = !SteamUtils()->ShowGamepadTextInput(0, 0, title, friends ? 19 : 42, friends ? "" : "旧名字"); state = 1;
+        if (own) gInput[0x38] = 1;
+    }
     X void OnTextInputReceived(GamepadTextInputDismissed_t *e);
 };
 static_assert(offsetof(cGcFrontendTextInput, state) == 0x678 && offsetof(cGcFrontendTextInput, own) == 0xDFC, "");
@@ -391,7 +396,8 @@ static void obey() {
     static std::string path = std::string(getenv("HOME") ?: ".") + "/cmd"; FILE *f = fopen(path.c_str(), "r"); if (!f) return;
     char op[16], id[16]; int c, s, x, y, n; auto *inv = reinterpret_cast<cGcPlayerInventory *>(gs);
     while (fscanf(f, "%15s %d %d %d %d %d %15s", op, &c, &s, &x, &y, &n, id) == 7) {
-        if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(); continue; }
+        if (!strcmp(op, "type")) { (n == 1 ? gNaming : gOther).Start(n == 3); continue; }
+        if (!strcmp(op, "leave")) { gOther.state = 0; continue; }   // 退出好友码页面：放掉输入组件，但不清 0x38
         if (!strcmp(op, "chat")) { gInput[0x38] = n; continue; }
         if (!strcmp(op, "state")) { gApplication.state = n == 0 ? static_cast<void *>(&playState) : n == 1 ? static_cast<void *>(&loadState) : static_cast<void *>(&menuState); continue; }
         if (!strcmp(op, "swim")) { gSwim = n; continue; }
