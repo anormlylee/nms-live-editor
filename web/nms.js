@@ -156,7 +156,7 @@ export function forger(code, paint) {
   const step = () => { const x = (V & 65535) * 0x5A76F899 + C, y = (V >>> 16) * 0x5A76F899 + Math.floor(x / 65536); C = Math.floor(y / 65536); return V = ((y & 65535) << 16 | x & 65535) >>> 0 }
   const sow = (lo, hi) => { V = lo || 1; C = (hi ^ lo ^ (lo >>> 16 | lo << 16)) >>> 0 }
   const n = (code || '0').split('.').map(Number), table = () => Array.from({ length: n[at++] }, () => Array.from({ length: n[at++] }, () => { const v = n[at++]; return v < -1 ? { skip: 0, kids: Array.from({ length: -2 - v }, table) } : { dead: v === -1, skip: v, kids: [] } })), root = table()
-  const p = paint?.split('.'), ids = p?.slice(1, 65).map(Number), coats = p && Array.from({ length: (p.length - 65) / 2 }, (_, i) => [65, 66].map(k => { const b = BigInt('0x' + p[k + i * 2]); return ids.map(id => !!(b >> BigInt(id) & 1n)) }))   // 按格子记能不能用
+  const p = paint ? paint.split('.') : null, ids = p?.slice(1, 65).map(Number), coats = p && Array.from({ length: (p.length - 65) / 2 }, (_, i) => [65, 66].map(k => { const b = BigInt('0x' + p[k + i * 2]); return ids.map(id => !!(b >> BigInt(id) & 1n)) }))   // 按格子记能不能用
   function fits(list, lo, hi) {
     sow(lo, hi); const later = []
     for (const g of list) { const o = g[Math.floor(step() * g.length / 4294967296)]; if (o.dead) return false; for (let k = 2 * o.skip; k > 0; k--) step(); for (const k of o.kids) { const a = step(), b = step(); if (k.length) later.push(k, a, b) } }
@@ -249,4 +249,57 @@ export function chooser(tree, empty, picked) {
   const fits = (rules, has, bare) => rules.every(ways => ways.some(w => (!w.id || has(w.id) || w.bare && bare(w.id)) && fits(w.kids, has, bare)))
   const rules = build(tree)
   return (has, bare) => fits(rules, has, bare)
+}
+// 常用样子的条件：every 要全有；has 有其中一个零件就算，none 一个都没有才算
+export const suits = (looks, has) => looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
+// 最上面一层选哪几个，和用哪种涂装，靠的是同一串随机数，所以有的部件和有的涂装永远凑不到一起（比如座舱 2 加盖板就没有主副两色的）。
+// 不去推哪个对哪个，直接试种子：该碰上六十次却一次没有，就是凑不到一起
+export function rooted(design) {
+  const { tree, paint } = design, memo = new Map, all = 'ffffffffffffffff', under = (o, ids) => ids.has(o.id) || o.kids.some(g => g.some(k => under(k, ids)))
+  // limits 是最上层每组各剩哪几个，kinds 是四种涂装各能不能用
+  function can(limits, kinds) {
+    const n = kinds.filter(Boolean).length, key = JSON.stringify([limits, kinds]); if (!n) return false; if (n === kinds.length) return true
+    if (!memo.has(key)) { const q = planner(design, { parts: limits.flat() }), next = forger(q?.code, [paint.skip, ...paint.ids, ...kinds.flatMap(k => k ? [all, all] : ['0', '0'])].join('.')); memo.set(key, !!next(Math.ceil(60 * kinds.length / n / (q?.rate || 1))).seed) }
+    return memo.get(key)
+  }
+  // 按条件，最上层每组还能是哪几个；没有限制的组不列
+  function limits({ parts = [], looks = [] }) {
+    const picked = new Set(parts)
+    return tree.filter(g => g.length > 1).flatMap(g => {
+      let left = g.filter(o => under(o, picked)); if (!left.length) left = g
+      for (const { every, opts } of looks) for (const some of every ? opts.map(o => [o]) : [opts]) if (some.every(o => o.has)) { const ids = some.flatMap(o => o.has), own = g.filter(o => ids.some(id => under(o, new Set([id])))); if (ids.every(id => own.some(o => under(o, new Set([id]))))) left = left.filter(o => own.includes(o)) }
+      return left.length && left.length < g.length ? [left.map(o => o.id)] : []
+    })
+  }
+  const kinds = rule => { const p = painter(paint, { main: rule.main || [], trim: rule.trim || [] }); if (!p) return [true, true, true, true]; const c = p.code.split('.').slice(65); return Array.from({ length: c.length / 2 }, (_, i) => c[i * 2] !== '0' && c[i * 2 + 1] !== '0') }
+  return { can, limits, kinds }
+}
+// 部件和颜色凑不到一起时，返回是哪几组部件（最上层的编号）和这样的船只会有哪几种涂装；没有这种问题返回 null
+export function discord(design, rule) {
+  if (!design.paint) return null
+  const { can, limits, kinds } = design.roots ||= rooted(design), own = limits(rule), want = kinds(rule); if (!want.includes(true) || can(own, want)) return null
+  return { parts: own.filter((_, i) => can(own.filter((_, k) => k !== i), want)), kinds: want.flatMap((_, k) => can(own, want.map((_, i) => i === k)) ? [k] : []) }
+}
+// 不等种子，直接按条件拼一艘出来看：选了的照做，没选的沿用 last 里的，last 里没有合适的才随便抽。部件自相矛盾、拼不出来时返回 null
+export function composer(design, real) {
+  const any = l => l[Math.random() * l.length | 0], empty = id => !real.seen.has(id), roll = () => crypto.getRandomValues(new BigUint64Array(1))[0], kind = coat => +(/OVERLAY\.(\d)/i.exec(coat.find(l => l.layer === 'OVERLAY')?.file)?.[1] || 0) - 1
+  const holds = (o, ids) => ids.has(o.id) || o.kids.some(g => g.some(k => holds(k, ids)))
+  return (rule, last) => {
+    const { main = [], trim = [], parts = [], looks = [] } = rule, test = chooser(design.tree, empty, new Set(parts)), paint = design.paint && painter(design.paint, { main, trim }); if (paint?.rate === 0) return null
+    const roots = design.paint && (design.roots ||= rooted(design)), want = roots?.kinds(rule), odd = design.paint && discord(design, rule), fine = c => { const [m, t] = hues(c); return (!main.length || main.includes(m)) && (!trim.length || trim.includes(t)) }
+    for (let n = 0; n < 600; n++) {
+      const picks = new Set(parts), got = new Set, stay = n ? 1 - n / 200 : 1   // 沿用旧的合不上条件，就一次比一次放开
+      for (const { every, opts } of looks) for (const o of every ? opts : [any(opts)]) if (o.has) picks.add(any(o.has))
+      ;(function walk(groups) { for (const g of groups) { const on = g.filter(o => holds(o, picks)), pool = on.length ? on : g, o = last && Math.random() < stay && pool.find(o => last.parts.has(o.id)) || any(pool); got.add(o.id); walk(o.kids) } })(design.tree)
+      const seen = real(got); if (parts.length && !test(p => seen.has(p), p => got.has(p) && !seen.has(p)) || !suits(looks, p => seen.has(p))) continue
+      const own = roots?.limits({ parts: [...got] }); if (roots && !odd && !roots.can(own, want)) continue
+      let coat = last?.coat; const k = coat && kind(coat)
+      if (!coat || !fine(coat) || roots && !odd && k >= 0 && !roots.can(own, want.map((_, i) => i === k))) {
+        const g = roots ? forger(odd ? '' : planner(design, { parts: own.flat() })?.code, paint?.code)(3e6) : {}, made = design(g.seed ?? roll()).coat; if (!fine(made)) continue
+        coat = made.map(l => ({ ...l, colour: l.colour && [...l.colour] }))
+      }
+      const [m, t] = hues(coat); return { parts: got, seen: [...seen], coat, main: m, trim: t }
+    }
+    return null
+  }
 }

@@ -1,7 +1,7 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
 import { execFileSync } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
-import { Bin, HULL, Model, chooser, designer, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { Bin, HULL, Model, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -75,7 +75,33 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   ok('出种子：配出来的四十艘都合条件，也各不相同', made.every(s => { const x = design(s), v = real(x.parts); return v.has('_PIT_B') && v.has('_WINGSU_LEGS') && hues(x.coat)[0] === '#3d87da' }) && new Set(made).size === 40)
   ok('出种子：和模块里的筛法判断相同', run(planner(design, { parts: ['_PIT_B', '_WINGSU_LEGS'] }).code, made.map(s => s.toString(16)), painter(paint, blue).code).every(l => l === '1'))
   const g9 = forger(code9), t0 = Date.now(); let tries = 0, hit; while (!hit && Date.now() - t0 < 30000) { const g = g9(1e6); tries += g.tries; hit = g.seed } ok(`出种子：一百多万艘才有一艘的也配得出（每秒试 ${Math.round(tries / (Date.now() - t0 + 1) / 100) / 10} 百万个）`, hit && nine.every(x => real(design(hit).parts).has(x[1]) || design(hit).parts.has(x[1])), tries)
-  send({ forge: { id: 5, rule: { ...blue, parts: ['_PIT_B'] }, code: planner(design, { parts: ['_PIT_B'] }).code, paint: painter(paint, blue).code, most: 1e8 } }); await until(() => said.some(m => m.forged === 5)); const gem = said.find(m => m.forged === 5).ship; ok('后台能配一艘出来', gem?.main === '#3d87da' && gem.parts.includes('_PIT_B') && hues(design(BigInt('0x' + gem.seed)).coat)[0] === '#3d87da', JSON.stringify(gem))
+  send({ forge: { id: 5, rule: { ...blue, parts: ['_PIT_B'] }, code: planner(design, { parts: ['_PIT_B'] }).code, paint: painter(paint, blue).code, most: 1e8 } }); await until(() => said.some(m => m.forged === 5 && m.ship)); const gem = said.find(m => m.forged === 5 && m.ship).ship; ok('后台能配一艘出来', gem?.main === '#3d87da' && gem.parts.includes('_PIT_B') && hues(design(BigInt('0x' + gem.seed)).coat)[0] === '#3d87da', JSON.stringify(gem))
+  const plain9 = forger(planner(design, { parts: ['_PIT_B'] }).code, '')(1e5); ok('出种子：没选颜色也配得出', plain9.seed && design(plain9.seed).parts.has('_PIT_B'))
+  // 部件和颜色凑不凑得到一起：最上层的每一种组合配四种涂装，和两万艘真抽出来的对
+  const tops = design.tree.filter(g => g.length > 1), kindOf = c => +/OVERLAY\.(\d)/i.exec(c.find(l => l.layer === 'OVERLAY').file)[1] - 1, seenTop = new Set(seeds.map(s => { const d = design(s); return [...tops.map(g => g.find(o => d.parts.has(o.id)).id), kindOf(d.coat)].join() })), wrongTop = []
+  discord(design, { parts: ['_PIT_B'], main: ['#ec6928'] }); let combos = 0
+  ;(function each(i, own) { if (i === tops.length) { for (let k = 0; k < 4; k++) { combos++; const may = design.roots.can(own.map(id => [id]), [0, 1, 2, 3].map(n => n === k)); if (may !== seenTop.has([...own, k].join())) wrongTop.push([...own, k, may].join(' ')) } return } for (const o of tops[i]) each(i + 1, [...own, o.id]) })(0, [])
+  ok(`部件和涂装的 ${combos} 种组合，凑不凑得到一起都判断对`, combos >= 100 && !wrongTop.length, wrongTop.slice(0, 5).join('；'))
+  const white = ['#e6e6e6', '#eff5fb', '#d5e2f1', '#f3f3f3'], no = discord(design, { parts: ['_PIT_B', '_TOPFLAP_A', '_WINGS_V', '_SKIRT_A'], main: white, trim: white })
+  ok('凑不到一起时只说真正有关的那两项', JSON.stringify(no) === '{"parts":[["_PIT_B"],["_TOPFLAP_A"]],"kinds":[0,1]}', JSON.stringify(no)); ok('凑得到一起的不误报', !discord(design, { parts: ['_PIT_B', '_TOPFLAP_A'], main: white }) && !discord(design, { parts: ['_PIT_A', '_TOPFLAP_A'], main: white, trim: white }) && !discord(design, { parts: ['_PIT_B', '_TOPFLAP_A'] }))
+  ok('选下层的部件也认得出上层的冲突', discord(design, { parts: ['_LIGHTS_G8', '_TOPFLAP_A'], main: white, trim: white })?.parts[0][0] === '_PIT_B')
+  // 预览：不等种子拼出来的船，选的都有，没选的沿用上一张
+  const mix = composer(design, real), missed = [], odd9 = []; let was = null; const has = (o, id) => real.seen.has(id) ? o.seen.includes(id) : o.parts.has(id)
+  for (const id of every) { was = mix({ parts: [id] }, was); if (!was || !has(was, id)) { missed.push(id); was = null } } ok(`预览：${every.length} 个零件选项单独选，拼出来的船上都有`, !missed.length, missed.join())
+  for (let i = 0; i < 40; i++) { const m = mix({ parts: nine9.parts, main: white }, was = mix({}, null)); if (!m || !nine9.parts.every(id => has(m, id)) || !white.includes(m.main) || !chooser(design.tree, id => !real.seen.has(id), new Set(nine9.parts))(p => m.seen.includes(p), p => m.parts.has(p) && !m.seen.includes(p))) odd9.push(i) } ok('预览：百万艘才有一艘的搭配也马上拼得出，颜色也对', !odd9.length, odd9.join())
+  const from = mix({ parts: ['_PIT_A', '_TOPFLAP_NULL', '_WINGS_V'] }), next = mix({ parts: ['_PIT_A', '_TOPFLAP_A', '_WINGS_V'] }, from); ok('预览：改一项只变一项', next.parts.has('_TOPFLAP_A') && [...from.parts].filter(id => !next.parts.has(id)).join() === '_TOPFLAP_NULL' && next.main === from.main, [...from.parts].filter(id => !next.parts.has(id)).join())
+  ok('预览：上下层互相矛盾的拼不出来', mix({ looks: [look('_WINGSO_OFLIP'), look('_WINGS1_O')] }) === null)
+  // 面板上的部件菜单：取出页面里的那几段来跑
+  const part = (a, b) => { const i = page.indexOf(a), j = page.indexOf(b, i); if (i < 0 || j < 0) throw Error('页面里找不到 ' + (i < 0 ? a : b)); return page.slice(i, j) }
+  const menu = new Function('partTree', 'partEmpty', 'hunt', part('const WINGS=[', 'let partTree=') + part("let folded=''", 'function repick(') + '\nreturn{hunt,slotsOf,crossRows,tidyParts,oldPicks,dropGroup,pick(id,also){let hit;(function walk(L,c){for(const g of L)for(const o of g){const n=g.length>1?[...c,[g,o]]:c;if(o.id===id)hit=n;walk(o.kids,n)}})(partTree,[]);choosePart(hit,also);tidyParts();return this}}')
+  const start = h => menu(design.tree, empty, { parts: [], ...h }), now = m => [...m.hunt.parts].sort().join(' '), want9 = (name, m, parts, more = {}) => ok('部件菜单：' + name, now(m) === [...parts].sort().join(' ') && Object.entries(more).every(([k, v]) => JSON.stringify(m.hunt[k]) === JSON.stringify(v)), now(m) + ' ' + JSON.stringify(m.hunt))
+  const lone = every.filter(id => { const m = start().pick(id); return !m.hunt.parts.includes(id) || m.slotsOf().some(s => s.now.length > 1) || m.hunt.parts.some(p => !m.slotsOf().some(s => s.now.some(o => o.id === p))) }); ok(`部件菜单：${every.length} 个选项都选得上，上级自动补上，也都看得见`, !lone.length, lone.join())
+  want9('同一个位置选了新的，旧的就没了', start().pick('_PIT_A').pick('_PIT_B'), ['_PIT_B']); want9('换上级时，旧上级下面选过的一起清掉', start().pick('_LIGHTS_G8').pick('_PIT_C'), ['_PIT_C']); want9('也算上：同一个位置任意一个都行', start().pick('_PIT_A').pick('_PIT_B', true), ['_PIT_A', '_PIT_B']); want9('也算上的再点一次去掉', start().pick('_PIT_A').pick('_PIT_B', true).pick('_PIT_A', true), ['_PIT_B'])
+  const relic = start({ parts: ['_SKIRT_A', '_ENGINEFLAME_1', '_ENGINEFLAME_1B'] }); relic.tidyParts(); want9('旧的选择里别的分支残留的光斑会去掉', relic, ['_SKIRT_A', '_ENGINEFLAME_1'])
+  const bare9 = start({ parts: ['_LIGHTS_C1'] }); bare9.tidyParts(); want9('只有下级的旧选择会补上上级', bare9, ['_PIT_B', '_LIGHTS_C1'])
+  want9('跨座舱选的灯，选定座舱后挪进那个座舱的菜单', start({ lamp: ['三叉'] }).pick('_PIT_B'), ['_PIT_B', '_LIGHTS_C1'], { lamp: undefined }); want9('座舱 1 没有灯，跨座舱选的灯就去掉', start({ lamp: ['三叉'] }).pick('_PIT_A'), ['_PIT_A'], { lamp: undefined })
+  const old = start({ wing: ['竖翼'], tall: ['上翼反折'], low: ['下面是腿'], pit: ['座舱 2'], lamp: ['三叉'], nose: ['带护鼻'], more: ['背部盖板', '侧面尖翼'] }); old.oldPicks(); old.tidyParts(); want9('以前“常用部件”里选的都换得过来', old, ['_WINGS_V', '_WINGSO_OFLIP', '_WINGSU_LEGS', '_PIT_B', '_LIGHTS_C1', '_TOPFLAP_A'], { nose: ['带护鼻'], fin: ['有尖翼'], wing: undefined, more: undefined })
+  const none9 = start({ wing: ['没有机翼'] }); none9.oldPicks(); none9.tidyParts(); want9('“没有机翼”留着', none9, [], { wing: ['没有机翼'] }); want9('选了机翼，“没有机翼”就取消', none9.pick('_WINGS_V'), ['_WINGS_V'], { wing: undefined })
   rmSync(dir, { recursive: true })
 }
 const read = async p => new Bin(await get(p)), model = async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) }

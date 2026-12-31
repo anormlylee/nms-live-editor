@@ -1,16 +1,18 @@
 // 画拦截机：零件、涂装、颜色、模型、贴图全部在用的时候从游戏安装目录里取。缩略图、零件小图、立体查看共用一块显卡画布，模型和贴图只加载一次
-import { Bin, HULL, Model, designer, hueOf, painter, planner, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
+import { Bin, HULL, Model, composer, designer, discord, hueOf, painter, planner, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
 // 记住算过的结果；失败的不记，下次再试
 const memo = f => { const m = new Map; return k => { if (!m.has(k)) { const v = f(k); m.set(k, v); v?.catch?.(() => m.delete(k)) } return m.get(k) } }
 const bin = memo(async p => new Bin(await get(p)))
 const model = memo(async p => { const b = p.replace(/\.SCENE\.MBIN$/i, '.GEOMETRY'); return new Model(...await Promise.all([get(p), get(b + '.DATA.MBIN.MACOS'), get(b + '.MBIN.MACOS')])) })
 // 起飞动画的最后一帧就是飞行时的样子，第一帧是停泊
 const flight = memo(async () => pose(await bin('MODELS/COMMON/SPACECRAFT/SENTINELSHIP/ANIMS/SENTINELTAKEOFF.ANIM.MBIN'), -1))
-const plans = memo(() => designer()), solids = memo(() => solid()), design = memo(async seed => (await plans())(BigInt('0x' + seed)))
+const plans = memo(() => designer()), solids = memo(() => solid()), seeded = memo(async seed => (await plans())(BigInt('0x' + seed)))
+// 一艘船可以用外观种子说，也可以直接给零件和涂装（预览时还没有种子）
+const design = ship => typeof ship === 'string' ? seeded(ship) : ship
 
 export const ready = () => plans()   // 能读到游戏文件就算备好了
-// tints 是所有颜色和各自的色系；plan 把条件编成筛法。整棵零件树；empty 说明哪些选项是空的
-export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id), tints: (d.paint?.list || []).map(c => [c, hueOf(c)]), plan: rule => ({ look: planner(d, rule), paint: painter(d.paint, rule) }) } }
+// tints 是所有颜色和各自的色系；plan 把条件编成筛法；compose 不等种子直接拼一艘；clash 查部件和颜色能不能凑到一起。整棵零件树；empty 说明哪些选项是空的
+export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id), tints: (d.paint?.list || []).map(c => [c, hueOf(c)]), plan: rule => ({ look: planner(d, rule), paint: painter(d.paint, rule) }), compose: composer(d, real), clash: rule => discord(d, rule) } }
 export { hueOf }
 
 // 选中的零件对应哪些网格。only 给了就只留这些零件上的
@@ -175,5 +177,6 @@ export function mount(box, seed) {
   canvas.addEventListener('wheel', e => { e.preventDefault(); near(Math.exp(-e.deltaY / 500)) }, { passive: false })
   canvas.onkeydown = e => { const k = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, -.12], ArrowDown: [0, .12] }[e.key]; if (k) spin(...k); else if (e.key === '+' || e.key === '=') near(1.15); else if (e.key === '-') near(1 / 1.15); else return; e.preventDefault() }
   const size = new ResizeObserver(draw); size.observe(canvas); box.replaceChildren(canvas, bar, note); load()
-  return () => { gone = true; size.disconnect() }
+  // 换一艘时视角不变，新的读好之前先留着旧的
+  return Object.assign(() => { gone = true; size.disconnect() }, { show(next) { seed = next; load() } })
 }

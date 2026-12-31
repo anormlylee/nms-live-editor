@@ -1,8 +1,8 @@
 // 在后台算拦截机的外观、存下找到的每一艘、按条件筛。页面只收合条件的那几艘，所以找几百万艘也不会卡
-// forge 按条件配一艘出来看（页面另开几个这个程序专门配，和找船的互不耽误）
+// forge 按条件配一颗种子（页面另开几个这个程序专门配，和找船的互不耽误），最多试 most 个。每秒回一次 forged 说一共试了几个，配出来了带 ship，试完了还没有带 over
 // 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件，each 把它拆成一条条；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
 // 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘，clash 是哪两条要求互相矛盾，guess 估计每多少艘有一艘；lost 读不到游戏文件的原因；beat 该取下一批了
-import { chooser, designer, forger, hues, solid } from './nms.js'
+import { chooser, designer, forger, hues, solid, suits } from './nms.js'
 export { hues }
 const ready = Promise.all([designer(), solid()])
 const TINTS = [''], tintAt = c => { const i = TINTS.indexOf(c); return i < 0 ? TINTS.push(c) - 1 : i }   // 出现过的颜色，存的时候只记是第几个
@@ -30,7 +30,7 @@ function ship(n) {   // 还原成页面用的样子
 }
 // 一艘船合不合条件。rule：star 恒星颜色，main 主色、trim 副色（色号，空的是没有副色），parts 点选的零件，looks 常用样子（every 要全有；has 有其中一个零件，none 一个都没有）
 const none = { main: [], trim: [], parts: [], looks: [] }
-const passes = (main, trim, has, bare, r = rule, t = test) => (!r.main.length || r.main.includes(main)) && (!r.trim.length || r.trim.includes(trim)) && (!r.parts.length || t(has, bare)) && r.looks.every(({ every, opts }) => { const one = o => o.has ? o.has.some(has) : !o.none.some(has); return every ? opts.every(one) : opts.some(one) })
+const passes = (main, trim, has, bare, r = rule, t = test) => (!r.main.length || r.main.includes(main)) && (!r.trim.length || r.trim.includes(trim)) && (!r.parts.length || t(has, bare)) && suits(r.looks, has)
 function fits(n) {
   const b = blocks[n / BLOCK | 0], at = n % BLOCK
   if (rule.star.length && !rule.star.includes(b.star[at])) return false
@@ -73,14 +73,15 @@ const odds = () => { if (!rule || !sample.length) return; const n = sample.filte
 // 随便试种子，直到配出一艘合条件的。快筛由 forger 做，每秒几百万个，碰上了再准确地判断一遍
 let forging = 0
 function forge({ id, rule, code, paint, most }) {
-  const mine = ++forging, next = forger(code, paint), t = compile(rule.parts); let tries = 0
+  const mine = ++forging, next = forger(code, paint), t = compile(rule.parts); let tries = 0, told = performance.now()
   ;(function go() {
     if (mine !== forging) return
     for (const end = performance.now() + 60; performance.now() < end;) {
       const got = next(20000); tries += got.tries; if (!got.seed) continue
       const l = look(got.seed); if (meets(l, { ...none, ...rule }, t)) return postMessage({ forged: id, tries, ship: { seed: got.seed.toString(16).toUpperCase().padStart(16, '0'), ...l } })
     }
-    if (tries >= most) return postMessage({ forged: id, tries }); setTimeout(go)
+    if (tries >= most) return postMessage({ forged: id, tries, over: true })
+    if (performance.now() - told > 1000) { told = performance.now(); postMessage({ forged: id, tries }) } setTimeout(go)
   })()
 }
 // 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会

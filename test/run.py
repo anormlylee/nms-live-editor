@@ -434,7 +434,11 @@ try:
     ok("找拦截机：接着上次的进度找，不漏也不乱", r2["resumed"] and r2["systems"] > r["systems"] and n > len(one) + 300 and b[:n] == [g[0] for g in whole][:n], (len(one), len(two), len(whole), r["mark"]))
     for q in ({"mark": "x", "from": "10BE02804D0E"}, {"mark": "1,2,3"}, {"mark": "999,0,0", "from": "10BE02804D0E"}): ok(f"找拦截机：拒绝错误的进度 {q}", "进度" in wcall({"start": 1, **q}).get("error", ""))
     r, got = wreck({"from": "10BE02804D0E"}, 100); d = b = wcall({"id": r["id"], "since": len(got)}, "GET")
-    call({"start": 1, "biome": "9", "size": "4"}); a = call({}, "GET"); c = wcall({"id": b["id"], "since": d["total"]}, "GET"); time.sleep(.4); b = call({}, "GET"); d = wcall({"id": c["id"], "since": c["total"]}, "GET"); ok("找拦截机和找行星可以同时进行", b["on"] and d["on"] and b["systems"] > a["systems"] and d["systems"] > c["systems"], (a["systems"], b["systems"], c["systems"], d["systems"]))
+    call({"start": 1, "biome": "9", "size": "4"}); a = call({}, "GET"); c = d = wcall({"id": b["id"], "since": d["total"]}, "GET")
+    for _ in range(50):   # 电脑忙时慢，等两边都有进展
+        time.sleep(.1); b = call({}, "GET"); d = wcall({"id": c["id"], "since": d["total"]}, "GET")
+        if b["systems"] > a["systems"] and d["systems"] > c["systems"]: break
+    ok("找拦截机和找行星可以同时进行", b["on"] and d["on"] and b["systems"] > a["systems"] and d["systems"] > c["systems"], (a["systems"], b["systems"], c["systems"], d["systems"]))
     a = rate(); call({"stop": 1}); wcall({"stop": 1}); b = rate(); ok("两样一起找时游戏照常走", a >= b * .5, (a, b))
     for q, why in (({"star": "5"}, "恒星颜色"), ({"star": "x"}, "恒星颜色"), ({"from": "10BE0280"}, "12 个"), ({"from": "130002804D0E"}, "没有星系")): ok(f"找拦截机：拒绝 {q}", why in wcall({"start": 1, **q}).get("error", ""), wcall({"start": 1, **q}))
     # 快速找：先用公式算外观再让游戏核对。结果应当正好是逐个找到的里面合条件的那些，次序也一样
