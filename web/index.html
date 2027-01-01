@@ -697,7 +697,7 @@ function resumeWreck(){
 const cardAt=c=>`${galaxyName(c.galaxy)}的${c.purple?'紫色':'其他颜色'}星系，扫了 ${(c.part*100).toFixed(c.purple?0:2)}%`
 function cardSay(){
   const p=planOf(wreckRule().rule),many=hunt.star.length&&!hunt.star.includes(4)?0:2**32*64*.68/oneIn(p)*(hunt.wide?256:1),where=hunt.wide?' 256 个银河系':'这个银河系'
-  if(many>1e6)return'这种搭配很常见，用“快速搜索”就够了，而且会从近处找起。GPU 搜索适合几亿艘里才有一艘的稀有搭配。'
+  if(many>1e6)return'这种搭配很常见，用“坐标搜索”就够了，而且会从近处找起。GPU 加速适合几亿艘里才有一艘的稀有搭配。'
   return'直接扫描整个银河系，不受距离限制，适合几亿艘里才有一艘的稀有搭配。'+(many?`先扫紫色星系，一个银河系通常不到一分钟；估计${where}的紫色星系里${many<1?`有一艘的可能约 ${Math.max(1,Math.round(100*(1-Math.exp(-many))))}%`:`有 ${about(many)}艘`}。`:'没有选紫色：')+(hunt.star.length===1&&hunt.star[0]===4?'':'其他颜色的星系每个要试两千多次，一个银河系要几十个小时'+(many?'，排在紫色全部扫完之后。':'。'))
 }
 // 快速搜索最远只到 5 万光年，紫色星系大约十亿个；比这还少见的，只有 GPU 搜索有希望
@@ -850,7 +850,7 @@ function showChosen(){
     for(const{g,path,now}of slotsOf())for(const o of now)list.push([[...path,PART[g[0].id]?.[0]||'零件'].join(' › ')+'：'+partName(g,o),()=>{const gone=new Set(partsIn(o));hunt.parts=hunt.parts.filter(id=>!gone.has(id))}])}
   if(!list.length)return box.replaceChildren(...hunt.step==='look'?[el('p',{className:'empty',textContent:'还没选样子，什么样的都行。'})]:[])
   const n=wreckOdds?.odds,no=colourClash()||hueClash(),rare=()=>{const p=planOf?.(wreckRule().rule);return p?oneIn(p):wreckOdds.guess}
-  const say=no||(n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:`没有互相矛盾的，只是凑在一起极少见：大约每 ${about(rare())}艘里才有一艘。最挑的是${wreckOdds.hard.map(([t,x])=>`“${t}”（去掉它会容易约 ${x} 倍）`).join('、')}。${tooRare()?'搜索方式请选“GPU 搜索”，另外两种多半找不到。':''}`)
+  const say=no||(n===undefined?'':n?`这样的样子大约每 ${Math.max(1,Math.round(wreckOdds.of/n)).toLocaleString('en-US')} 艘里有一艘。`:wreckOdds.clash.length?`有冲突，这样选一艘也找不到：${wreckOdds.clash.map(([a,b])=>`“${a}”和“${b}”`).join('；')}不会出现在同一艘船上，去掉其中一个。`:`没有互相矛盾的，只是凑在一起极少见：大约每 ${about(rare())}艘里才有一艘。最挑的是${wreckOdds.hard.map(([t,x])=>`“${t}”（去掉它会容易约 ${x} 倍）`).join('、')}。${tooRare()?'想在宇宙里找到它，请用“坐标搜索（GPU 加速）”，不加速的多半找不到。':''}`)
   const many=[hues?`${hues} 个颜色条件`:'',list.length-hues?`${list.length-hues} 个部件`:''].filter(Boolean).join('、')
   box.replaceChildren(hunt.step==='look'?el('b',{textContent:`已选 ${many}`}):el('div',{className:'chips',role:'group',ariaLabel:'已选的样子'},el('span',{textContent:'已选的样子，要同时满足（同一个位置选了几个的，有一个就算），点一下去掉'}),...list.map(([t,off,c])=>el('button',{onclick(){off();again()}},...c?[el('i',{className:'dot',style:'background:'+c})]:[],t+' ×'))),el('p',{className:no||n===0&&wreckOdds.clash.length?'warn':'empty',textContent:say}))
 }
@@ -864,14 +864,14 @@ function drawWreck(){
     const goal=el('select',{ariaLabel:'找多少艘',onchange(){hunt.enough=+goal.value;saveHunt();if(!hunt.enough||wreck?.on)wreckGoal=hunt.enough;askShips();enoughWreck();drawWreck()}},...[10,50,200,1000,0].map(n=>el('option',{value:n,textContent:n?`找到 ${n} 艘就停`:'一直找，直到我点停止'})));goal.value=hunt.enough
     const steps=el('div',{className:'steps',role:'group',ariaLabel:'步骤'},...[['look','1','选搭配，看预览'],['find','2','去宇宙里搜索']].map(([v,n,t])=>{const b=el('button',{onclick(){wreckStep(v)}},el('b',{textContent:n}),t);b.setAttribute('aria-pressed',look===(v==='look'));return b}))
     const choose=(key,label,opts,after)=>{const box=el('div',{className:'pick2',role:'group',ariaLabel:label},...opts.map(([v,t])=>{const b=el('button',{textContent:t,onclick(){hunt[key]=v;saveHunt();for(const c of box.children)c.setAttribute('aria-pressed',c===b);after?.();drawWreck()}});b.setAttribute('aria-pressed',hunt[key]===v);return b}));return box}
-    const ways=choose('way','搜索方式',[['quick','快速搜索'],['card','GPU 搜索'],['slow','逐个搜索']]),cards=el('div',{id:'wreckCard'},choose('wide','搜索范围',[[true,'全部 256 个银河系，依次搜索'],[false,'只搜当前银河系']]),choose('full','GPU 占用',[[false,'GPU 用一半（推荐）'],[true,'GPU 全速（游戏可能卡顿）']],()=>{if(wreck?.card)askWreck(cardPace({card:1}),'POST')}))
+    const ways=choose('way','搜索方式',[['quick','坐标搜索'],['card','坐标搜索（GPU 加速）'],['slow','逐个搜索']]),cards=el('div',{id:'wreckCard'},choose('wide','搜索范围',[[true,'全部 256 个银河系，依次搜索'],[false,'只搜当前银河系']]),choose('full','GPU 占用',[[false,'GPU 用一半（推荐）'],[true,'GPU 全速（游戏可能卡顿）']],()=>{if(wreck?.card)askWreck(cardPace({card:1}),'POST')}))
     m.replaceChildren(el('h2',{textContent:'找拦截机'}),
       el('p',{className:'empty',textContent:look?'先配出想要的样子，选什么右边马上画什么。满意了再去搜索。':'找坠毁在星球上、可以修好开走的哨兵飞船。同一个星系里坠毁的拦截机都长一个样，所以一个星系只列一艘。'}),
       ...models?[steps]:[el('p',{className:'warn',textContent:models===false?`现在只能列出位置，看不到样子：${modelsWhy}。`:'正在从游戏文件读取飞船模型。'})],
       ...look?[
         el('section',{className:'ask'},el('h3',{textContent:'颜色'}),el('div',{className:'tints'},tintPicker('main','主色','盖在机身上最显眼的颜色'),tintPicker('trim','副色','机翼和边上露出来的底色'))),
         el('section',{className:'ask'},el('h3',{textContent:'部件'}),el('p',{className:'empty',textContent:'一个位置一个菜单，互斥的只能选一个，没选的随便。选了上一级，它下面的菜单才出现；下面的英文是原版助手里的编号。'}),partSearch(),partMenus()),
-        el('section',{id:'lookBar',className:'ask'},el('div',{id:'wreckOdds'}),el('div',{className:'line'},el('button',{className:'go',textContent:'下一步：去搜索',onclick(){wreckStep('find')}}),el('button',{textContent:'清除搭配',onclick(){hunt.main=[];hunt.trim=[];hunt.parts=[];delete hunt.wing;for(const[k]of CROSS)delete hunt[k];saveHunt();m.shown='';sifted()}})))]:[
+        el('section',{id:'lookBar',className:'ask'},el('div',{id:'wreckOdds'}),el('div',{className:'line'},...[['seedCpu','种子计算','算出一颗这个样子的外观种子，不管宇宙里有没有',()=>{stopForge();forgeSeed()}],['seedGpu','种子计算（GPU 加速）','同上，用显卡算，快得多',forgeCard],['','坐标搜索','在宇宙里找真有坠毁点的，由近到远',()=>{hunt.way='quick';wreckStep('find')}],['','坐标搜索（GPU 加速）','用显卡扫描整个银河系，适合稀有搭配',()=>{hunt.way='card';wreckStep('find')}]].map(([id,textContent,title,onclick])=>el('button',{id,className:id?'':'go',textContent,title,onclick,disabled:!!id&&!!trying?.none})),el('button',{textContent:'清除搭配',onclick(){hunt.main=[];hunt.trim=[];hunt.parts=[];delete hunt.wing;for(const[k]of CROSS)delete hunt[k];saveHunt();m.shown='';sifted()}})))]:[
         ...models?[el('section',{className:'ask'},el('h3',{textContent:'要找的样子'}),el('div',{id:'wreckOdds'}),el('button',{textContent:'改搭配',onclick(){wreckStep('look')}}))]:[],
         ...models?[el('section',{className:'ask'},el('h3',{textContent:'搜索方式'}),ways,cards,el('p',{id:'wreckWay',className:'empty'}))]:[],
         el('section',{className:'ask'},el('h3',{textContent:'从哪里开始'}),pick,...hunt.away?runeKeys(()=>hunt.from,v=>{hunt.from=v;wreckSay='';saveHunt();drawWreck()},startWreck).concat(galaxyPick(hunt,()=>{wreckSay='';saveHunt();drawWreck()})):[]),
@@ -888,10 +888,10 @@ function drawWreck(){
   $('wreckGo').textContent=ran?'重新找':'开始找';$('wreckStop').hidden=!s?.on;$('wreckMore').hidden=!ran||s.on||!!s.problem;$('wreckMore').textContent=moreWreck()
   const plan=models&&quickAsk(),moved=ran&&s.quick&&JSON.stringify(plan||null)!==wreckCode,old=ran&&hunt.way!=='slow'&&wreckCode&&wreckCode!=='null'&&(s.quick===undefined||wreckCode.includes('"card"')&&!s.card)
   if($('wreckCard'))$('wreckCard').hidden=hunt.way!=='card'
-  if($('wreckWay'))$('wreckWay').textContent=hunt.way==='slow'?'挨个星系让游戏算，找到的都留着，换了搭配也能马上从里面筛。适合先随便看看都有什么。':plan&&colourClash()||hueClash()?'上面的搭配凑不到一起，改好才能找。':hunt.way==='card'?cardSay():plan&&tooRare()?`这套大约每 ${about(oneIn(planOf(wreckRule().rule)))}艘才有一艘，“快速搜索”最远只到起点周围 5 万光年，多半找不到。建议改用“GPU 搜索”，它能扫描整个银河系。`:plan?'先用公式把样子不对的星系跳过去，只让游戏核对可能对的，不会漏。越少见的样子越合适；恒星颜色只选紫色时还要快得多。它只留下符合当前搭配的，改了搭配要重新找。':'还没选样子，会改用“逐个搜索”。'
+  if($('wreckWay'))$('wreckWay').textContent=hunt.way==='slow'?'挨个星系让游戏算，找到的都留着，换了搭配也能马上从里面筛。适合先随便看看都有什么。':plan&&colourClash()||hueClash()?'上面的搭配凑不到一起，改好才能找。':hunt.way==='card'?cardSay():plan&&tooRare()?`这套大约每 ${about(oneIn(planOf(wreckRule().rule)))}艘才有一艘，“坐标搜索”最远只到起点周围 5 万光年，多半找不到。建议改用“坐标搜索（GPU 加速）”，它能扫描整个银河系。`:plan?'先用公式把样子不对的星系跳过去，只让游戏核对可能对的，不会漏。越少见的样子越合适；恒星颜色只选紫色时还要快得多。它只留下符合当前搭配的，改了搭配要重新找。':'还没选样子，会改用“逐个搜索”。'
   const seenWord=ran&&s.card?`已扫过 ${(s.zones/2**32).toFixed(s.zones<2**34?2:1)} 个银河系，让游戏核对了 ${s.systems.toLocaleString('en-US')} 个星系，`:ran&&s.quick?`已算过 ${s.zones.toLocaleString('en-US')} 个星区的全部星系，让游戏核对了 ${s.systems.toLocaleString('en-US')} 个，`:ran?`已看过 ${s.systems.toLocaleString('en-US')} 个星系，${s.total.toLocaleString('en-US')} 个有坠毁的拦截机，`:''
   const done=ran?`${seenWord}符合条件的 ${Math.min(wreckMatched,wreckWant()).toLocaleString('en-US')} 艘${s.card?s.end?'。':`。${s.on?"现在在扫":"扫到"}${cardAt(s.card)}${s.on&&s.card.rate?`，每秒 ${about(s.card.rate)}个可能`:''}。`:`，已搜到${s.light<1?'起点所在星区':`离起点${light(s.light)}处`}。`}`:''
-  $('wreckSay').textContent=wreckSay||(!ran?back?wreckLast.card?`上次 GPU 搜索到${cardAt(wreckLast.card)}，可以接着找。`:`上次搜到${wreckLast.light<1?'起点所在星区':`离起点${light(wreckLast.light)}处`}，${wreckLast.quick?`算过 ${(wreckLast.zones||0).toLocaleString('en-US')} 个星区`:`看过 ${wreckLast.systems.toLocaleString('en-US')} 个星系`}，可以接着找。`:'由近到远找，不限数量，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':s.max&&s.total>=s.max?'现在游戏里还是旧模块，最多列这么多。存档后从 Steam 重启一次游戏，就没有这个上限了。':s.end?s.card?'要找的银河系都扫完了。':'起点周围 5 万光年已经找遍。':'已停止。'}${done}`)+(ran&&wreckSifting?'正在按条件筛已经找到的。':'')+(moved&&!wreckSay?'搭配改过了，要点“重新找”才会按新的找；下面是从已经找到的里筛的。':'')+(old&&!wreckSay?'游戏里还是旧模块，这种找法要存档后从 Steam 重启一次游戏才有，现在是用旧的办法在找。':'')
+  $('wreckSay').textContent=wreckSay||(!ran?back?wreckLast.card?`上次 GPU 加速搜到${cardAt(wreckLast.card)}，可以接着找。`:`上次搜到${wreckLast.light<1?'起点所在星区':`离起点${light(wreckLast.light)}处`}，${wreckLast.quick?`算过 ${(wreckLast.zones||0).toLocaleString('en-US')} 个星区`:`看过 ${wreckLast.systems.toLocaleString('en-US')} 个星系`}，可以接着找。`:'由近到远找，不限数量，找的时候可以照常玩。':s.problem?s.problem:s.wait?`${s.wait}。${done}`:s.on?`正在找，随时可以停。${done}`:`${s.full?'找够了，先停下。':s.max&&s.total>=s.max?'现在游戏里还是旧模块，最多列这么多。存档后从 Steam 重启一次游戏，就没有这个上限了。':s.end?s.card?'要找的银河系都扫完了。':'起点周围 5 万光年已经找遍。':'已停止。'}${done}`)+(ran&&wreckSifting?'正在按条件筛已经找到的。':'')+(moved&&!wreckSay?'搭配改过了，要点“重新找”才会按新的找；下面是从已经找到的里筛的。':'')+(old&&!wreckSay?'游戏里还是旧模块，这种找法要存档后从 Steam 重启一次游戏才有，现在是用旧的办法在找。':'')
   $('wreckSay').className=wreckSay||s?.problem?'warn':'empty'
   const box=$('wreckList');if(box.of!==`${s?.id??0}/${wreckTurn}`){box.of=`${s?.id??0}/${wreckTurn}`;watcher.disconnect();seen.clear();box.replaceChildren()}
   const show=list.slice(box.children.length)   // 按发现的先后排，后来的只会接在后面
@@ -931,8 +931,8 @@ function tintPicker(key,label,hint){
 document.addEventListener('pointerdown',e=>{if(e.target.isConnected)for(const b of document.querySelectorAll('.tint,.limbBox,.seek'))if(!b.contains(e.target))b.hide?.()})
 function wreckStep(v){hunt.step=v;saveHunt();tintOpen=folded='';$('main').shown='x';$('main').scrollTop=0;$('side').of='';drawWreck();if(v==='look')tryOn();else drawShip()}
 // 预览：选什么马上画什么，没选的沿用上一张图里的，不等种子。种子另外在后台随便试，符合搭配的那一颗出来了再列出来
-let trying=null,forgers=[],tryTurn=0,tryTimer=0,forgeSpeed=2.5e7   // 每秒大约试多少个种子，试起来以后按实际的算
-const SOON=60,lasts=s=>s<90?'不到两分钟':s<5400?`${Math.round(s/60)} 分钟`:s<129600?`${Math.round(s/3600)} 小时`:s<3.2e7?`${Math.round(s/86400)} 天`:s<3.2e9?`${Math.round(s/3.15e7)} 年`:'一百年以上'
+let trying=null,forgers=[],tryTurn=0,tryTimer=0,forgeSpeed=2.5e7,cardSpeed=2.4e10   // 每秒大约试多少个种子，后一个是用 GPU，试起来以后按实际的算
+const SOON=60,lasts=s=>s<1.5?'1 秒':s<90?`${Math.round(s)} 秒`:s<5400?`${Math.round(s/60)} 分钟`:s<129600?`${Math.round(s/3600)} 小时`:s<3.2e7?`${Math.round(s/86400)} 天`:s<3.2e9?`${Math.round(s/3.15e7)} 年`:'一百年以上'
 function tryOn(again){
   if(!models||hunt.step!=='look'||group!=='wreck')return
   const{rule}=wreckRule(),ask=JSON.stringify([rule.main,rule.trim,rule.parts,rule.looks]);if(!again&&trying?.ask===ask)return drawTry()
@@ -942,19 +942,36 @@ function tryOn(again){
   if(!none&&trying.rare/forgeSpeed<=SOON)tryTimer=setTimeout(()=>forgeSeed(SOON*4),250)
 }
 function stopForge(){tryTurn++;clearTimeout(tryTimer);for(const w of forgers)w.postMessage({unforge:1});if(trying)trying.busy=false}
-// 配种子。most 秒还没配出来就停，不给就一直配到有
+// 计算种子。most 秒还没算出来就停，不给就一直算到有
 function forgeSeed(most){
-  const t=trying,p=planOf(t.rule),id=++tryTurn,since=performance.now()
-  if(!forgers.length)forgers=Array.from({length:Math.min(4,Math.max(1,(navigator.hardwareConcurrency||4)>>1))},()=>new Worker('/wreck.js',{type:'module'}))
-  const got=forgers.map(()=>0);let left=forgers.length;t.busy=true
+  const t=trying,p=planOf(t.rule),id=++tryTurn,since=performance.now();seedWorkers()
+  const got=forgers.map(()=>0);let left=forgers.length;Object.assign(t,{busy:true,gpu:false,seed:null,real:false,broken:'',tries:0})
   forgers.forEach((w,i)=>{
     w.onmessage=({data})=>{
       if(data.forged!==tryTurn||trying!==t||!t.busy)return
       got[i]=data.tries;t.tries=got.reduce((a,b)=>a+b);const s=(performance.now()-since)/1000;if(s>3)forgeSpeed=t.tries/s
       if(data.ship){stopForge();t.seed=data.ship}else if(data.over&&!--left)t.busy=false
       drawTry()}
-    w.onerror=()=>{if(trying===t&&t.busy){stopForge();t.broken=true;drawTry()}}
+    w.onerror=()=>{if(trying===t&&t.busy){stopForge();t.broken='计算种子的后台程序出错了，刷新页面再试。';drawTry()}}
     w.postMessage({forge:{id,rule:t.rule,code:p.look?.code||'',paint:p.paint?.code||'',most:most?most*forgeSpeed/forgers.length:Infinity}})});drawTry()
+}
+const seedWorkers=()=>{if(!forgers.length)forgers=Array.from({length:Math.min(4,Math.max(1,(navigator.hardwareConcurrency||4)>>1))},()=>new Worker('/wreck.js',{type:'module'}))}
+// 用 GPU 算种子：模块另开的程序把可能合的挑出来，这里逐颗准确核对，合了就叫它停
+async function forgeCard(){
+  const t=trying,p=planOf(t.rule);stopForge();if(!p.look&&!p.paint)return forgeSeed()   // 什么都没选，随便一颗都合
+  const id=++tryTurn,mine=()=>tryTurn===id&&trying===t;seedWorkers();Object.assign(t,{busy:true,gpu:true,seed:null,real:false,broken:'',tries:0});drawTry()
+  const ask=async(q,post)=>{let a;try{a=await fetch('/api/forge?'+new URLSearchParams(q),post?{method:'POST',headers:{'X-NMS-Live':'1'}}:{})}catch{throw Error('连不上游戏。')}if(a.status===404)throw Error('游戏里还是旧模块，存档后重启一次游戏才能用 GPU 加速。');const r=await a.json();if(!r.ok||r.problem)throw Error((r.error||r.problem)+'。');return r}
+  const vet=seeds=>new Promise((done,no)=>{const w=forgers[0];w.onmessage=({data})=>{if(data.forged===id&&(data.ship||data.none))done(data.ship)};w.onerror=()=>no(Error('计算种子的后台程序出错了，刷新页面再试。'));w.postMessage({vet:{id,rule:t.rule,seeds}})})
+  let run=null,since=0
+  try{
+    for(run=await ask({start:1,...p.look?{quick:p.look.code}:{},...p.paint?{paint:p.paint.code}:{},full:hunt.full?1:0},true);mine();run=await ask({id:run.id,since})){
+      since=run.next;t.tries=run.tries;if(run.rate)cardSpeed=run.rate;const ship=run.seeds.length&&await vet(run.seeds);if(!mine())break
+      if(ship){t.seed=ship;t.busy=false;break}
+      if(!run.on)throw Error('GPU 计算停了，请再点一次。')
+      drawTry();await new Promise(r=>setTimeout(r,150))}
+  }catch(e){if(mine()){t.busy=false;t.broken=e.message}}
+  if(run)ask({stop:1,id:run.id},true).catch(()=>{})
+  if(mine())drawTry()
 }
 const viewUrl=w=>w.seed?'/ship.html?seed='+w.seed:'/ship.html#'+encodeURIComponent(JSON.stringify([[...w.parts],w.coat]))
 function drawTry(){
@@ -963,7 +980,7 @@ function drawTry(){
   if(side.of!=='try'||!$('trySeed')){
     closeShip?.();closeShip=null;side.of='try';side.ship=null
     side.replaceChildren(el('h3',{textContent:'预览'}),el('div',{id:'wreckView'}),el('p',{id:'trySay',role:'status'}),
-      el('div',{className:'line'},el('button',{id:'tryMore',textContent:'换一艘',title:'没选的部件重新抽',onclick(){tryOn(true)}}),el('button',{id:'tryBig',textContent:'放大看',onclick(){const t=trying;open(viewUrl(t.real&&t.seed||t.last),'_blank','noopener')}}),el('button',{className:'go',textContent:'就找这种样子',onclick(){wreckStep('find')}})),
+      el('div',{className:'line'},el('button',{id:'tryMore',textContent:'换一艘',title:'没选的部件重新抽',onclick(){tryOn(true)}}),el('button',{id:'tryBig',textContent:'放大看',onclick(){const t=trying;open(viewUrl(t.real&&t.seed||t.last),'_blank','noopener')}})),
       el('div',{id:'trySeed'}),el('dl',{id:'tryFacts',className:'facts'}),el('p',{textContent:'你选的都照做，没选的是随便补上的，改一项只变一项。'}))
   }
   if(side.ship!==w){
@@ -972,13 +989,14 @@ function drawTry(){
   }
   const no=hueClash()||colourClash()
   $('trySay').textContent=(no||(t.mix?'':'选的部件互相矛盾，拼不出来。'))+t.loose;$('trySay').hidden=!$('trySay').textContent;$('trySay').className='warn'
-  const box=$('trySeed'),need=t.rare/forgeSpeed,key=[t.ask,t.none,t.busy,t.busy&&Math.round(t.tries/1e7),t.seed?.seed,t.real,t.broken].join();if(box.key===key)return;box.key=key
+  for(const b of ['seedCpu','seedGpu'])if($(b))$(b).disabled=t.none
+  const box=$('trySeed'),slow=t.rare/forgeSpeed,fast=t.rare/cardSpeed,need=t.gpu?fast:slow,key=[t.ask,t.none,t.busy,t.gpu,t.busy&&Math.round(t.tries/1e7),t.seed?.seed,t.real,t.broken].join();if(box.key===key)return;box.key=key
   if(t.none)return box.replaceChildren()
   const s=t.seed?.seed,say=x=>el('p',{className:'empty',textContent:x})
   box.replaceChildren(...s?[el('div',{className:'seed'},el('span',{textContent:'外观种子'}),el('code',{textContent:s}),el('button',{textContent:'复制',onclick(e){navigator.clipboard.writeText(s).then(()=>e.target.textContent='已复制',()=>e.target.textContent='复制不了')}}),el('button',{textContent:t.real?'看回预览':'看这颗种子的样子',onclick(){t.real=!t.real;drawTry()}})),say('这颗种子符合你选的，没选的部件和上面的预览会不一样。')]:
-    t.busy?[say(`正在后台配种子，已经试了 ${about(t.tries)}个${need>5?`，平均要${lasts(need).replace(/^\d/,' $&')}`:''}。`),...need>5?[el('button',{textContent:'先不配了',onclick(){stopForge();drawTry()}})]:[]]:
-    t.broken?[say('配种子的后台程序出错了，刷新页面再试。不影响预览和搜索。')]:
-    need>SOON||t.tries?[say(`这样搭配大约每 ${about(t.rare)}艘才有一艘，在这台电脑上配一颗种子平均要${lasts(need).replace(/^\d/,' $&')}。不影响预览和搜索。`),el('button',{textContent:'在后台一直配',onclick(){forgeSeed()}})]:[say('正在准备配种子。')])
+    t.busy?[say(`正在计算种子${t.gpu?'（GPU 加速）':''}，已经试了 ${about(t.tries)}个${need>5?`，平均要${lasts(need).replace(/^\d/,' $&')}`:''}。`),...need>5?[el('button',{textContent:'停止计算',onclick(){stopForge();drawTry()}})]:[]]:
+    t.broken?[say(t.broken+'不影响预览和搜索。')]:
+    need>SOON||t.tries?[say(`还没有外观种子。这种搭配大约每 ${about(t.rare)}艘才有一艘，点下面的“种子计算”平均要${lasts(slow).replace(/^\d/,' $&')}，用 GPU 加速平均 ${lasts(fast)}。`)]:[say('马上开始计算种子。')])
 }
 // 一艘船的样子，列成一行行
 function shipFacts(w){

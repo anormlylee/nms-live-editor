@@ -79,6 +79,12 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
           if (got !== want || !out.endsWith('D\n')) wrong.push([parts, main.length, trim.length, purple]); total += want.split('\n').length
         })
       }
+      // 种子计算：挑出来的真合条件、不重样，合的比例也和算出来的一样（少了就是漏，多了就是错）
+      const give = (from, look, hue, ms) => new Promise(done => { const p = spawn(card, ['seed', from, look, hue]); let out = ''; p.stdin.write('f'); p.stdout.setEncoding('utf8').on('data', t => out += t); p.on('close', () => done(out.slice(0, out.lastIndexOf('\n')).split('\n'))); setTimeout(() => p.stdin.end(), ms) })
+      const look7 = { parts: nine.map(x => x[1]) }, hue7 = { main: ['#3d87da'] }, p7 = planner(design, look7), c7 = painter(design.paint, hue7), lines = await give('FFFFFFFFF0000000', p7.code, c7.code, 1500), got7 = lines.filter(l => l[0] === 'S').flatMap(l => l.slice(2).split(' ')), tries7 = +lines.filter(l => l[0] === 'T').at(-1).split(' ')[1], mean7 = tries7 * p7.rate * c7.rate
+      ok(`GPU 种子计算：挑出来的都合条件，也不重样`, got7.length > 20 && new Set(got7).size === got7.length && got7.slice(0, 200).every(s => { const d = design(BigInt('0x' + s)); return look7.parts.every(id => d.parts.has(id)) && hues(d.coat)[0] === '#3d87da' }), got7.length)
+      ok(`GPU 种子计算：不漏不多（试了 ${Math.round(tries7 / 1e8)} 亿个，合的 ${got7.length} 个，应有约 ${Math.round(mean7)} 个）`, Math.abs(got7.length - mean7) < 6 * Math.sqrt(mean7), mean7)
+      ok('GPU 种子计算：条件读不懂时说明', (await give('0', 'x', '', 200)).join().startsWith('E ') || (await start(['seed', '0', 'x', ''])).startsWith('E '))
       for (const j of jobs) await j(); ok(`GPU 搜索：${jobs.length} 种随机条件，和处理器算的逐条相同`, !wrong.length && total > 20000, JSON.stringify([total, wrong.slice(0, 3)]))
     }
   }

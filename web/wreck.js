@@ -1,5 +1,6 @@
 // 在后台算拦截机的外观、存下找到的每一艘、按条件筛。页面只收合条件的那几艘，所以找几百万艘也不会卡
-// forge 按条件配一颗种子（页面另开几个这个程序专门配，和找船的互不耽误），最多试 most 个。每秒回一次 forged 说一共试了几个，配出来了带 ship，试完了还没有带 over
+// forge 按条件算一颗种子（页面另开几个这个程序专门算，和找船的互不耽误），最多试 most 个。每秒回一次 forged 说一共试了几个，算出来了带 ship，试完了还没有带 over
+// vet 是 GPU 挑出来的种子，准确地核对一遍，头一颗合的照 forged 的样子回，都不合回 none
 // 收：start 新一轮（hits 是上次找到的，先放进来）；add 新找到的一批；rule 筛选条件，each 把它拆成一条条；want 页面要显示多少艘；beat 要不要催；sample 随便抽多少艘估算稀有度
 // 回：stored 这一批存好了；matched 一共合条件几艘，busy 还没筛完，from 起的 list 是新的合条件的船；odds 样品里合条件几艘，clash 是哪两条要求互相矛盾，guess 估计每多少艘有一艘；lost 读不到游戏文件的原因；beat 该取下一批了
 import { chooser, designer, forger, hues, solid, suits } from './nms.js'
@@ -84,11 +85,17 @@ function forge({ id, rule, code, paint, most }) {
     if (performance.now() - told > 1000) { told = performance.now(); postMessage({ forged: id, tries }) } setTimeout(go)
   })()
 }
+function vet({ id, rule, seeds }) {
+  const t = compile(rule.parts)
+  for (const seed of seeds) { const l = look(BigInt('0x' + seed)); if (meets(l, { ...none, ...rule }, t)) return postMessage({ forged: id, ship: { seed, ...l } }) }
+  postMessage({ forged: id, none: true })
+}
 // 正在找的时候每隔一会儿催页面去取结果。页面自己的定时器在后台会被浏览器放慢到几秒甚至一分钟一次，这里的不会
 globalThis.onmessage = async ({ data }) => {
   if ('beat' in data) { clearInterval(beat); beat = data.beat ? setInterval(() => postMessage({ beat: true }), 300) : 0; return }
   await loading                                              // 等着的消息按先后继续，次序不会乱
   if (data.forge) { if (design) forge(data.forge); return }
+  if (data.vet) { if (design) vet(data.vet); return }
   if ('unforge' in data) { forging++; return }
   if ('want' in data) { want = data.want; if (rule) tell() }
   if (data.rule) { rule = data.rule; turn = data.turn; each = data.each || []; test = compile(rule.parts); hits = []; scan = sent = 0; odds(); again() }

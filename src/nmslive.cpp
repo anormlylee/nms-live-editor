@@ -2118,7 +2118,71 @@ struct Card {
             else if (n == 0 || (errno != EAGAIN && errno != EINTR)) return -1;
         }
     }
-} static gCard;
+};
+static Card gCard;
+
+// 种子计算（GPU 加速）：另开一份 build/nmsgpu 随机试外观种子，和坐标搜索互不打断。不读也不改游戏，挑出来的由面板准确核对
+struct Forge {
+    Card card;
+    int id = 0;
+    bool on = false;
+    uint64_t tries = 0, polled = 0;
+    double rate = 0;
+    std::string problem;
+    std::vector<std::string> seeds;                          // 面板一颗颗核对，核对过一颗合的就会叫停，所以只留最早的一些
+};
+static Forge gForge;
+static void forgeFrame() {
+    auto &s = gForge;
+    if (!s.card.gone.empty()) s.card.tidy();
+    if (!s.on) return;
+    if (micros() - s.polled > 90000000) { s.on = false, s.card.stop(); return; }   // 面板关了。开着但在后台时，浏览器一分钟才让它动一次
+    std::string l;
+    for (int n = 0; n < 200; n++) {
+        const int got = s.card.line(l);
+        if (!got) return;
+        unsigned long long tries;
+        if (got > 0 && l[0] == 'T' && sscanf(l.c_str() + 1, "%llu %lf", &tries, &s.rate) == 2) { s.tries = tries; continue; }
+        if (got > 0 && l[0] == 'S') {
+            for (size_t at = 2; at + 16 <= l.size() && s.seeds.size() < 20000; at += 17) s.seeds.push_back(l.substr(at, 16));
+            continue;
+        }
+        s.problem = "GPU 计算停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")), say("%s", s.problem.c_str());
+        s.on = false, s.card.stop();
+        return;
+    }
+}
+static std::string forgeSeeds(const Args &a, bool set) {
+    auto &s = gForge;
+    int since = 0, id = -1;
+    num(a, "since", since);
+    const bool known = num(a, "id", id);
+    if (set && !(a.count("stop") && known && id != s.id)) {  // 叫停要说是哪一次的，免得把刚开始的新一次停掉
+        auto text = [&](const char *key) { auto i = a.find(key); return i == a.end() ? std::string() : i->second; };
+        s.card.stop();
+        s.on = false;
+        if (!a.count("stop")) {
+            const std::string look = text("quick"), paint = text("paint");
+            if (look.empty() && paint.empty()) return fail("要先选样子或颜色");
+            if (!Filter(look, paint).ok()) return fail("样子的条件读不懂，请刷新面板再试");
+            s.id++, s.tries = 0, s.rate = 0, s.problem.clear(), s.seeds.clear();
+            uint64_t first;
+            arc4random_buf(&first, sizeof first);
+            char from[24];
+            snprintf(from, sizeof from, "%llX", static_cast<unsigned long long>(first));
+            if (!s.card.start({"seed", from, look, paint})) return fail("GPU 程序打不开，请重新编译或改用不加速的");
+            if (text("full") == "1") s.card.tell('f');
+            s.on = true;
+        }
+    }
+    s.polled = micros();
+    const size_t from = id == s.id ? std::min<size_t>(std::max(0, since), s.seeds.size()) : 0, to = std::min(s.seeds.size(), from + 500);
+    char b[160];
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"tries\":%llu,\"rate\":%.0f,\"next\":%zu,\"problem\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.tries), s.rate, to);
+    std::string out = b + quote(s.problem) + ",\"seeds\":[";
+    for (size_t i = from; i < to; i++) out += (i > from ? ",\"" : "\"") + s.seeds[i] + "\"";
+    return out + "]}";
+}
 
 // 先算几个早已核对过的星系（后四个在别的银河），再拿所在星系核对：游戏进星系时已经完整算过一遍，和我们跳着算的应当一样
 static std::string proveWreck(char *sys, uint64_t from) {   // from 是起点所在的银河
@@ -2205,7 +2269,7 @@ static void wreckFrame() {
                 continue;
             }
             if (got > 0 && l[0] == 'D') s.step = s.steps, s.row = 0, s.over = true;
-            else s.problem = "GPU 搜索停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")) + "。可以点“接着找”，或改用快速搜索", say("%s", s.problem.c_str());
+            else s.problem = "GPU 搜索停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")) + "。可以点“接着找”，或改用不加速的坐标搜索", say("%s", s.problem.c_str());
             s.on = false, gCard.stop();
             return;
         }
@@ -2325,7 +2389,7 @@ static std::string wreckSet(const Args &a) {
     if (card) {
         s.card = true, s.galaxies = galaxies, s.steps = steps, s.full = text("full") == "1", s.look = text("quick"), s.paint = text("paint");
         if (marked) s.resumed = true, s.step = shell, s.row = at, s.zones = seen;
-        if (!runCard()) return s.on = false, fail("GPU 搜索程序打不开，请重新编译或改用快速搜索");
+        if (!runCard()) return s.on = false, fail("GPU 搜索程序打不开，请重新编译或改用不加速的坐标搜索");
         return wreckState(a);
     }
     if (marked) {                                            // 从上次那个星区重新走起，少量星系会再看一遍，但不会漏
@@ -3302,9 +3366,9 @@ static void handle(int fd) {
     if (method == "GET" && !path.compare(0, 6, "/game/")) return serveGame(fd, path.substr(6));
     if (method == "GET" && path == "/api/status") return reply(fd, 200, json, status());
     bool set = path == "/api/set", del = path == "/api/remove", boost = path == "/api/boost", more = path == "/api/expand", mend = path == "/api/repair", cash = path == "/api/money", lock = path == "/api/lock";
-    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive", stars = path == "/api/galaxies";
+    bool state = path == "/api/state", fit = path == "/api/fits", rolls = path == "/api/rolls", hot = path == "/api/hotspots", seek = path == "/api/seek", wreck = path == "/api/wreck", forge = path == "/api/forge", build = path == "/api/build", ship = path == "/api/ship", dive = path == "/api/dive", stars = path == "/api/galaxies";
     int on = -1;
-    if (!(method == "GET" && (state || fit || rolls || hot || seek || wreck || build || ship || dive || stars)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || wreck || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
+    if (!(method == "GET" && (state || fit || rolls || hot || seek || wreck || forge || build || ship || dive || stars)) && !(method == "POST" && (set || del || boost || more || mend || cash || lock || seek || wreck || forge || build || ship || dive))) return reply(fd, 404, "text/plain", "没有这个地址");
     if (method == "POST" && head.find("\r\nx-nms-live: 1\r\n") == std::string::npos) return reply(fd, 403, "text/plain", "缺少面板标记");
     auto answer = [&](const std::string &body) { noteFail(path, method == "POST", body); reply(fd, 200, json, body); };
     if (!gProblem.empty()) return answer(fail("与当前游戏版本不兼容，已停用：" + gProblem));
@@ -3321,7 +3385,7 @@ static void handle(int fd) {
     std::string out;
     std::vector<std::string> ids;
     if (fit) ids = itemIds();
-    if (!runOnGame([=] { return state ? readState() : stars ? listGalaxies() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : wreck ? (method == "GET" ? wreckState(args) : wreckSet(args)) : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
+    if (!runOnGame([=] { return state ? readState() : stars ? listGalaxies() : fit ? listFits(args, ids) : rolls ? listRolls(args) : hot ? findHotspots(args) : seek ? (method == "GET" ? seekState(args) : seekSet(args)) : wreck ? (method == "GET" ? wreckState(args) : wreckSet(args)) : forge ? forgeSeeds(args, method == "POST") : build ? setBuild(on, times) : ship ? setShip(limit) : dive ? setDive(up, speed) : cash ? setMoney(args) : lock ? setLock(args) : boost || more || mend ? tune(args, path.substr(5)) : edit(args, del); }, out)) out = fail("游戏没有响应，可能正在加载或卡住了");
     answer(out);
 }
 
@@ -3398,6 +3462,7 @@ static void onFrame() {
     riseFrame();
     seekFrame();
     wreckFrame();
+    forgeFrame();
     textFrame();
     chatFrame();
 }

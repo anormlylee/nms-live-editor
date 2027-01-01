@@ -499,6 +499,16 @@ try:
         r, _ = wreck({**LONG, "card": "all"}, 1, .5); ok("GPU 搜索：同时只开一个程序", len(running()) == 1, running()); subprocess.run(["kill", *running()]); ok("GPU 搜索：显卡程序没了会说明", soon(lambda: "GPU 搜索停了" in wcall({}, "GET")["problem"]) and not wcall({}, "GET")["on"], wcall({}, "GET")); c = wcall({"more": 1}); time.sleep(.4); d = wcall({}, "GET"); ok("GPU 搜索：没了以后能接着找", d["on"] and not d["problem"] and d["zones"] >= r["zones"], (r["zones"], d)); b = wcall({"full": 0}); ok("GPU 搜索：能随时改用几成", b["ok"] and b["on"], b)
         r, _ = wreck({"from": "10BE02804D0E", "quick": RULE}, 5); ok("GPU 搜索：改用快速搜索时显卡程序就退出", soon(lambda: not running()) and r["quick"] and "card" not in r, running()); wcall({"stop": 1})
         os.rename(inst + "/build/nmsgpu", inst + "/build/x"); ok("GPU 搜索：没有显卡程序时直接说明", "打不开" in wcall({"start": 1, **C}).get("error", "") and not wcall({}, "GET")["on"]); os.rename(inst + "/build/x", inst + "/build/nmsgpu")
+        # 种子计算（GPU 加速）：和坐标搜索各用各的，互不打断
+        def forge(q, method="POST"): return json.loads(http("/api/forge?" + urllib.parse.urlencode(q), method, {"X-NMS-Live": "1"})[1])
+        r, _ = wreck(LONG, 1, .3); a = forge({"start": 1, "quick": RULE}); d = forge({"id": a["id"]}, "GET")
+        for _ in range(60):
+            if d["seeds"]: break
+            time.sleep(.05); d = forge({"id": a["id"]}, "GET")
+        ok("GPU 种子计算：给的种子都合条件", d["ok"] and d["on"] and d["tries"] > 0 and len(d["seeds"]) > 5 and all(fit([0, 0, s]) for s in d["seeds"]), d); ok("GPU 种子计算：不打断坐标搜索", wcall({}, "GET")["on"] and len(running()) == 2, running())
+        e = forge({"id": a["id"], "since": d["next"]}, "GET"); ok("GPU 种子计算：接着取不重复", not set(e["seeds"]) & set(d["seeds"]))
+        b = forge({"start": 1, "quick": RULE}); c = forge({"stop": 1, "id": a["id"]}); ok("GPU 种子计算：迟到的叫停不影响新的一次", b["id"] > a["id"] and c["on"]); c = forge({"stop": 1, "id": b["id"]}); ok("GPU 种子计算：能叫停，程序也退出", not c["on"] and soon(lambda: len(running()) == 1), running()); wcall({"stop": 1})
+        ok("GPU 种子计算：没选样子或条件读不懂时拒绝", "先选样子" in forge({"start": 1}).get("error", "") and "读不懂" in forge({"start": 1, "quick": "x"}).get("error", "")); ok("没有面板标记不能计算种子", http("/api/forge?start=1&quick=" + RULE, "POST")[0] == 403)
         ok("GPU 搜索：没选样子不能找", "先选样子" in wcall({"start": 1, "card": 1}).get("error", "")); ok("GPU 搜索：拒绝超出范围的进度", "进度" in wcall({"start": 1, **NONE, "mark": "1,0,0"}).get("error", "") and "进度" in wcall({"start": 1, **NONE, "mark": "0,4294967296,0"}).get("error", ""))
     for q in ("x", "100", f"100.{ids}", f"100.{ids}.1", f"2000.{ids}.1.1", f"100.{ids}.g.1"): ok(f"快速搜索：拒绝读不懂的颜色 {q[:6]}…{q[-4:]}", "读不懂" in wcall({"start": 1, "paint": q}).get("error", ""), q[-20:])
     for q in ("", "x", "1.4.0", "0", "1.0", "1.1.0.5", "1.1.-3", "99999999999.1", "1." * 5000 + "1"): ok(f"快速搜索：拒绝读不懂的条件 {q[:12]}", "读不懂" in wcall({"start": 1, "quick": q}).get("error", ""), q[:20])
