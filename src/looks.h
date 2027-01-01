@@ -107,8 +107,8 @@ class Looks {
         for (int i = 0; i < n; i++) if (!fits(*later[i].list, Dice::blend(later[i].low, later[i].high))) return false;
         return true;
     }
-    // 同一张表写成显卡程序里的一个函数，判断和 fits 完全一样。返回函数的编号
-    static int write(const List &l, std::string &out, int &made) {
+    // 同一张表写成显卡程序里的一个函数，判断和 fits 完全一样。返回函数的编号。最上面那张表收的是起头的随机数，不是种子
+    static int write(const List &l, std::string &out, int &made, bool top = false) {
         std::string keep, body, last;
         int kept = 0;
         for (auto &g : l.groups) {
@@ -133,14 +133,14 @@ class Looks {
             }
             body += "default:return false;}\n";
         }
-        out += "inline bool look" + std::to_string(made) + "(uint a,uint b){D d=sow(blend(a,b));\n" + keep + body + last + "  return true;}\n";
+        out += "inline bool look" + std::to_string(made) + (top ? "(D d){\n" : "(uint a,uint b){D d=sow(blend(a,b));\n") + keep + body + last + "  return true;}\n";
         return made++;
     }
 public:
     explicit Looks(const std::string &text) { const char *c = text.c_str(); int left = 4000; good = parse(c, root, 0, left) && !*c && !root.groups.empty(); }
     bool ok() const { return good; }
     bool fits(uint64_t seed) const { return fits(root, seed); }
-    std::string metal() const { std::string out; int made = 0; const int f = write(root, out, made); return out + "inline bool looks(uint a,uint b){return look" + std::to_string(f) + "(a,b);}\n"; }
+    std::string metal() const { std::string out; int made = 0; const int f = write(root, out, made, true); return out + "inline bool looks(D d){return look" + std::to_string(f) + "(d);}\n"; }
 };
 
 // 面板按主色副色编好的筛法：先是抽到要用的调色板之前要跳过几个随机数，再是调色板 64 格各是第几号颜色，
@@ -194,7 +194,7 @@ public:
         for (auto &c : coats) base += std::to_string(c.base) + "ul,", over += std::to_string(c.over) + "ul,";
         const std::string n = std::to_string(coats.size());
         return out + "};\nconstant ulong kBase[" + n + "]={" + base + "},kOver[" + n + "]={" + over + "};\n"
-            "inline bool paint(uint a,uint b){D s=sow(blend(a,b)),d=s;skip(d,4u);uint w=uint(" + n + ".0f*(float(d.v)*2.3283064365386963e-10f));if(w>=" + n + "u)return true;\n"
+            "inline bool paint(D s){D d=s;skip(d,4u);uint w=uint(" + n + ".0f*(float(d.v)*2.3283064365386963e-10f));if(w>=" + n + "u)return true;\n"
             "  ulong base=kBase[w],over=kOver[w];if(!base||!over)return false;if(!~base&&!~over)return true;\n"
             "  ulong r=leap(ulong(s.c)<<32|s.v," + std::to_string(leap.power()) + "ul," + std::to_string(Leap::ratio(leap.power())) + "ul);D p{uint(r),uint(r>>32)};\n"
             "  uint t=p.v>>29<<3;go(p);t|=p.v>>29;uint c=kSlot[t];if(!(base>>c&1ul))return false;if(!~over)return true;\n"
@@ -214,7 +214,7 @@ public:
     bool ok() const { return (looks || paint) && (!looks || looks->ok()) && (!paint || paint->ok()); }
     bool fits(uint64_t seed) const { return (!looks || looks->fits(seed)) && (!paint || paint->fits(seed)); }
     std::string metal() const {
-        return (looks ? looks->metal() : "") + (paint ? paint->metal() : "") + "inline bool fits(uint a,uint b){return " + (looks ? "looks(a,b)" : "true") + (paint ? "&&paint(a,b)" : "") + ";}\n";
+        return (looks ? looks->metal() : "") + (paint ? paint->metal() : "") + "inline bool fits(D d){return " + (looks ? "looks(d)" : "true") + (paint ? "&&paint(d)" : "") + ";}\ninline bool fits(uint a,uint b){return fits(sow(blend(a,b)));}\n";
     }
 };
 

@@ -151,26 +151,100 @@ export function painter(paint, { main = [], trim = [] }) {
   const coats = [[m(ORANGE) && t('') ? all : 0n, all], [t('') ? mm : 0n, all], [m(BLACK) ? tm : 0n, all], same ? [0n, 0n] : [tm, mm]], part = b => paint.ids.filter(i => b >> BigInt(i) & 1n).length / 64
   return { code: [paint.skip, ...paint.ids, ...coats.flat().map(b => b.toString(16))].join('.'), rate: coats.reduce((n, [a, b]) => n + part(a) * part(b), 0) / coats.length }
 }
-// 随便试种子的快筛：和 src/looks.h 里的一样算法，用普通的数算，比大整数快几十倍。返回的函数一次试几个，碰上合条件的就停
+// 倒着算种子。游戏的随机数每走一步等于把 64 位的状态乘以 A、对 M 取余，所以“第几个随机数要落在哪一段”对起头的状态是一组线性条件：
+// 合条件的状态排成规整的格子，先挑出几百个落在正中间的，再加上许多很小的格子步子，得到的每一个都已经合颜色和头几个部件，不用一个个碰运气。
+// 返回 gain（一个顶随便试的多少个）、middle 和 small（各给一个落在正中间的状态、一个小步子，随便哪两个相加都行）、grid（给 build/nmsgpu 的同一套格子）；没有能倒着算的条件时返回 null
+const MUL = 0x5A76F899n, MOD = (MUL << 32n) - 1n, mod = x => (x %= MOD) < 0n ? x + MOD : x, pow = (a, n) => { let r = 1n; for (; n; n >>= 1n, a = a * a % MOD) if (n & 1n) r = r * a % MOD; return r }
+function aimer(root, coats, ids, skip) {
+  const dims = new Map, add = (t, lot) => { if (!dims.has(t)) dims.set(t, lot) }        // 第几个随机数 → 它可以落在哪几段（[起, 宽]，都是 0 到 1 之间）
+  // 颜色：第四个随机数定涂装，跳过 skip 个以后两个定底色、两个定盖色
+  let pairs = null, draws = []
+  if (coats) {
+    const sets = skip < 4 ? [] : coats.map((c, w) => { const out = []; for (let a = 0; a < 64; a++) if (c[0][a]) for (let b = 0; b < 64; b++) { let k = b; while (ids[k] === ids[a]) k = k + 1 & 63; if (c[1][k]) out.push([w, a, b]) } return out })
+    pairs = sets.flat(); if (!pairs.length) return null
+    if (pairs.length < coats.length * 4096) { draws = [4]; if (sets.some(s => s.length && s.length < 4096)) draws.push(skip + 1, skip + 2, ...pairs.length === new Set(pairs.map(p => p[0] * 64 + p[1])).size * 64 ? [] : [skip + 3, skip + 4]) } else pairs = null
+  }
+  const spot = (t, [w, a, b]) => t === 4 ? [w / 4, 1 / 4] : [[a >> 3, a & 7, b >> 3, b & 7][t - skip - 1] / 8, 1 / 8]
+  let t = 0
+  for (const g of root) {
+    const on = g.flatMap((o, i) => o.dead ? [] : [i]), go = i => 2 * (g[i].skip || g[i].kids.length); if (!on.length) return null; t++
+    if (on.length < g.length && !draws.includes(t)) add(t, on.map(i => [i / g.length, 1 / g.length]))
+    if (on.some(i => go(i) !== go(on[0]))) break                                       // 后面的排在第几个已经说不准了
+    t += go(on[0])
+  }
+  // 条件越多，能走的小步子越少；先放下最不挑的
+  const ROOM = .2, free = [...dims].sort((a, b) => a[1].length * a[1][0][1] - b[1].length * b[1][0][1]), wide = n => [...draws.map(t => t === 4 ? 1 / 4 : 1 / 8), ...free.slice(0, n).map(d => d[1][0][1])]
+  let many = free.length; const steps = n => wide(n).reduce((a, w) => a * w * ROOM, Number(MOD)); while (many && steps(many) < 2 ** 28) many--
+  const at = [...draws, ...free.slice(0, many).map(d => d[0])], size = wide(many), n = at.length; if (!n || steps(many) < 2 ** 24) return null
+  const gain = 1 / ((pairs ? pairs.length / 4 / 4096 : 1) * free.slice(0, many).reduce((a, d) => a * d[1].length * d[1][0][1], 1)); if (gain < 2) return null
+  // 格子的一组短边（LLL 约化）。第 j 维除以那一段的宽，几维一样要紧
+  const far = at.map(t => pow(MUL, BigInt(t + 1))), back = pow(far[0], MOD - 2n)         // M 是素数
+  const b = at.map((_, i) => at.map((_, j) => i ? i === j ? MOD : 0n : mod(far[j] * back))), real = v => v.map((x, j) => Number(x) / Number(MOD) / size[j]), dot = (x, y) => x.reduce((s, v, i) => s + v * y[i], 0)
+  for (let k = 1, guard = 0; k < n && guard < 5000; guard++) {
+    const star = [], norm = [], mu = []
+    const one = i => { const v = real(b[i]), o = [...v]; mu[i] = []; for (let j = 0; j < i; j++) { mu[i][j] = dot(v, star[j]) / norm[j]; for (let c = 0; c < n; c++) o[c] -= mu[i][j] * star[j][c] } star[i] = o; norm[i] = dot(o, o) }
+    for (let i = 0; i <= k; i++) one(i)
+    for (let j = k - 1; j >= 0; j--) { const q = Math.round(mu[k][j]); if (q) { const w = BigInt(q); b[k] = b[k].map((x, c) => x - w * b[j][c]); one(k) } }
+    if (norm[k] >= (.99 - mu[k][k - 1] ** 2) * norm[k - 1]) k++; else { [b[k], b[k - 1]] = [b[k - 1], b[k]]; k = Math.max(1, k - 1) }
+  }
+  const edge = b.map(real), from = b.map(v => mod(v[0] * back)), turn = inverse(edge)   // from：每条短边对应的起头状态
+  // 离 goal 最近的格点：返回状态和它真正落在哪
+  const near = goal => { const c = turn[0].map((_, i) => Math.round(goal.reduce((s, g, j) => s + g * turn[j][i], 0))); return [c, edge[0].map((_, j) => c.reduce((s, k, i) => s + k * edge[i][j], 0))] }
+  const state = c => mod(c.reduce((s, k, i) => s + BigInt(k) * from[i], 0n)), any = a => a[Math.floor(Math.random() * a.length)]
+  function middle(most = Infinity) {                                                     // 随便挑一种合法的落法，取它正中间一带的格点。有的搭配在游戏里凑不到一起，就没有格点
+    for (let k = 0; k < most; k++) {
+      const p = pairs && any(pairs), lot = [...draws.map(t => spot(t, p)), ...free.slice(0, many).map(d => any(d[1]))], low = lot.map(([l], j) => l / size[j])
+      const [c, v] = near(low.map(l => l + ROOM / 2 + Math.random() * (1 - ROOM))); if (v.every((x, j) => x >= low[j] + ROOM / 2 && x <= low[j] + 1 - ROOM / 2)) return state(c)
+    }
+  }
+  if (middle(5000) === undefined) return null
+  function small(room) { for (;;) { const [c, v] = near(edge.map(() => (Math.random() - .5) * room)); if (v.every(x => Math.abs(x) <= room / 2)) return state(c) } }
+  const grid = () => [n, ...Array.from({ length: 256 }, () => middle()).map(x => x.toString(16)), ...from.map(x => x.toString(16)), ...edge.flat().map(x => (x / ROOM).toExponential(12))].join()
+  return { gain, middle, small: () => small(ROOM), grid }
+}
+function inverse(m) {
+  const n = m.length, a = m.map((r, i) => [...r, ...r.map((_, j) => +(i === j))])
+  for (let i = 0; i < n; i++) { let p = i; for (let r = i + 1; r < n; r++) if (Math.abs(a[r][i]) > Math.abs(a[p][i])) p = r; [a[i], a[p]] = [a[p], a[i]]; const d = a[i][i]; a[i] = a[i].map(x => x / d); for (let r = 0; r < n; r++) if (r !== i) { const f = a[r][i]; if (f) a[r] = a[r].map((x, c) => x - f * a[i][c]) } }
+  return a.map(r => r.slice(n))
+}
+// 试种子的快筛：和 src/looks.h 里的一样算法，用普通的数算，比大整数快几十倍。返回的函数一次试几个，碰上合条件的就停。
+// 能倒着算的就用 aimer 给的起头，tries 折成随便试的个数；gain 是一个顶几个，grid 是给显卡的格子
 export function forger(code, paint) {
   let V = 0, C = 0, at = 0
   const step = () => { const x = (V & 65535) * 0x5A76F899 + C, y = (V >>> 16) * 0x5A76F899 + Math.floor(x / 65536); C = Math.floor(y / 65536); return V = ((y & 65535) << 16 | x & 65535) >>> 0 }
+  // Dice.blend 的普通数写法，结果放在 L、H
+  let L = 0, H = 0
+  const times = (bl, bh) => { const x = (L & 65535) * bl, y = (L >>> 16) * bl + Math.floor(x / 65536), h = Math.imul(L, bh) + Math.imul(H, bl) + Math.floor(y / 65536); L = (y % 65536 << 16 | x % 65536) >>> 0; H = h >>> 0 }
+  const blend = (lo, hi) => { L = (lo ^ hi >>> 1) >>> 0; H = hi; times(0x2CBD31D7, 0x64DD8148); L = (L ^ H >>> 1) >>> 0; times(0x13612997, 0xE36AA5C6); L = (L ^ H >>> 1) >>> 0 }
   const sow = (lo, hi) => { V = lo || 1; C = (hi ^ lo ^ (lo >>> 16 | lo << 16)) >>> 0 }
   const n = (code || '0').split('.').map(Number), table = () => Array.from({ length: n[at++] }, () => Array.from({ length: n[at++] }, () => { const v = n[at++]; return v < -1 ? { skip: 0, kids: Array.from({ length: -2 - v }, table) } : { dead: v === -1, skip: v, kids: [] } })), root = table()
   const p = paint ? paint.split('.') : null, ids = p?.slice(1, 65).map(Number), coats = p && Array.from({ length: (p.length - 65) / 2 }, (_, i) => [65, 66].map(k => { const b = BigInt('0x' + p[k + i * 2]); return ids.map(id => !!(b >> BigInt(id) & 1n)) }))   // 按格子记能不能用
-  function fits(list, lo, hi) {
-    sow(lo, hi); const later = []
+  function fits(list) {                                      // V、C 先放好起头的状态
+    const later = []
     for (const g of list) { const o = g[Math.floor(step() * g.length / 4294967296)]; if (o.dead) return false; for (let k = 2 * o.skip; k > 0; k--) step(); for (const k of o.kids) { const a = step(), b = step(); if (k.length) later.push(k, a, b) } }
-    for (let i = 0; i < later.length; i += 3) { const s = Dice.blend(later[i + 1], later[i + 2]); if (!fits(later[i], Number(s & 0xFFFFFFFFn), Number(s >> 32n))) return false }
+    for (let i = 0; i < later.length; i += 3) { blend(later[i + 1], later[i + 2]); sow(L, H); if (!fits(later[i])) return false }
     return true
   }
-  function tinted(lo, hi) {
-    sow(lo, hi); step(); step(); step(); const c = coats[Math.min(coats.length - 1, Math.floor(step() * coats.length / 4294967296))]; if (!c[0].includes(true) || !c[1].includes(true)) return false
-    sow(lo, hi); for (let k = +p[0]; k > 0; k--) step(); const slot = () => { const a = step(); return a >>> 29 << 3 | step() >>> 29 }
+  function tinted() {
+    const v = V, n = C; step(); step(); step(); const c = coats[Math.min(coats.length - 1, Math.floor(step() * coats.length / 4294967296))]; if (!c[0].includes(true) || !c[1].includes(true)) return false
+    V = v; C = n; for (let k = +p[0]; k > 0; k--) step(); const slot = () => { const a = step(); return a >>> 29 << 3 | step() >>> 29 }
     const a = slot(); if (!c[0][a]) return false; let b = slot(); while (ids[b] === ids[a]) b = b + 1 & 63; return c[1][b]
   }
   const s = crypto.getRandomValues(new Uint32Array(4)), roll = () => { const t = s[1] << 9, r = s[0] + s[3] >>> 0; s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]; s[2] ^= t; s[3] = s[3] << 11 | s[3] >>> 21; return r }
-  return many => { for (let k = 1; k <= many; k++) { const lo = roll(), hi = roll(); if (fits(root, lo, hi) && (!coats || tinted(lo, hi))) return { tries: k, seed: BigInt(hi) << 32n | BigInt(lo) } } return { tries: many } }
+  const aim = aimer(root, coats, ids, p ? +p[0] : 0)
+  if (!aim) return Object.assign(many => { for (let k = 1; k <= many; k++) { const lo = roll(), hi = roll(); sow(lo, hi); if (!fits(root)) continue; sow(lo, hi); if (!coats || tinted()) return { tries: k, seed: BigInt(hi) << 32n | BigInt(lo) } } return { tries: many } }, { gain: 1 })
+  // 一圈圈地配对：每圈把小步子走一遍，起头的轮着换，这样挨着出的也不会挤在同一种配色里；每两个只配一次，配完换一批起头的
+  const LOT = 16384, MID = 64, store = (n, make) => { const low = new Float64Array(n), high = new Float64Array(n); for (let j = 0; j < n; j++) { const x = make(); low[j] = Number(x & 0xFFFFFFFFn); high[j] = Number(x >> 32n) } return { low, high } }; let i = LOT, round = MID, small = null, mid = null
+  return Object.assign(many => {
+    for (let k = 1; k <= many; k++) {
+      if (i === LOT) { i = 0; if (++round >= MID) { round = 0; small ||= store(LOT, aim.small); mid = store(MID, aim.middle) } }
+      const m = i + round & MID - 1; let lo = mid.low[m] + small.low[i], hi = mid.high[m] + small.high[i++]; if (lo > 4294967295) { lo -= 4294967296; hi++ } if (hi >= 0x5A76F899 || hi === 0x5A76F898 && lo === 4294967295) { hi -= 0x5A76F899; if (++lo > 4294967295) { lo = 0; hi++ } }   // 相加后对 M 取余
+      if (!lo) continue
+      V = lo; C = hi; if (!fits(root)) continue; V = lo; C = hi; if (coats && !tinted()) continue
+      return { tries: k * aim.gain, seed: BigInt((hi ^ lo ^ (lo >>> 16 | lo << 16)) >>> 0) << 32n | BigInt(lo) }
+    }
+    return { tries: many * aim.gain }
+  }, { gain: aim.gain, grid: aim.grid })
 }
 // 快速搜索用：把筛选条件编成给模块的筛法（格式见 src/looks.h）。只看抽中了哪些零件，宁可放宽也不漏，准确的筛选仍由 chooser 做。
 // 返回 code 和 rate（大约多少艘里合一艘的倒数）；没有能提前筛的条件时返回 null

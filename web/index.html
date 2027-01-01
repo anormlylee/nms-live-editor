@@ -118,7 +118,7 @@ function drawNav(){
   navWas=sig;const focus=document.activeElement?.dataset?.nav
   const has=n=>n.key===group||!!n.kids?.some(has)
   const row=(n,d)=>{const id=n.key||n.id,open=!shut.has(id)
-    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot();if(id==='build')askBuild();if(id==='dive')askDive();if(id==='seek')pollSeek(true);if(id==='wreck')pollWreck(true)}}},el('span',{textContent:n.name}))
+    const b=el('button',{title:n.name,onclick(){if(n.kids){open?shut.add(id):shut.delete(id);try{localStorage.shut=JSON.stringify([...shut])}catch{}drawNav()}else{if(group==='wreck'&&id!=='wreck')stopForge();group=id;sel=null;$('main').scrollTop=0;draw();drawSide();if(id==='hot')pollHot();if(id==='build')askBuild();if(id==='dive')askDive();if(id==='seek')pollSeek(true);if(id==='wreck')pollWreck(true)}}},el('span',{textContent:n.name}))
     b.dataset.nav=id;b.style.paddingLeft=8+d*14+'px'
     if(n.now&&/^(ship|tool)/.test(id))b.append(el('small',{textContent:'当前'}))
     if(!n.kids){b.className='leaf';if(id===group)b.setAttribute('aria-current','page');return el('li',{},b)}
@@ -593,7 +593,7 @@ part('ENGINEFLAME_1 ENGINEFLAME_1B','机身光斑',...many('光斑',7));part('AS
 part('SKIRTWINGS_NULL','机身两侧','没有','有裙板或尖翼');part('ENGINE_NULL2','尾部大引擎','没有','有大引擎');part('BODYA_NULL','引擎外罩','没有','有外罩')
 const partName=(group,o)=>PART[group[0].id]?.[1][group.indexOf(o)]||`第 ${group.indexOf(o)+1} 种`
 let partTree=null,partEmpty=null
-let hunt={away:false,from:'',enough:50,star:[],main:[],trim:[],parts:[],step:'look',way:'quick',wide:true,full:false},wreck=null,wrecks=[],wreckSeen=0,wreckMatched=0,wreckSifting=false,wreckTurn=0,wreckOdds=null,wreckPage=300,wreckLast=null,wreckSaved=0,wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null,tints=[],planOf=null,mixOf=null,clashOf=null,ableOf=null,wreckCode=''
+let hunt={away:false,from:'',enough:50,star:[],main:[],trim:[],parts:[],step:'look',way:'quick',wide:true,full:false},wreck=null,wrecks=[],wreckSeen=0,wreckMatched=0,wreckSifting=false,wreckTurn=0,wreckOdds=null,wreckPage=300,wreckLast=null,wreckSaved=0,wreckPick=null,wreckBusy=false,wreckSay='',wreckLost=false,wreckAt=0,wreckGoal=0,wreckWait=false,wreckBeat=false,wreckJump=false,models=null,modelsWhy='',wreckWorker=null,tints=[],planOf=null,mixOf=null,clashOf=null,ableOf=null,aimOf=null,wreckCode=''
 try{hunt={...hunt,...JSON.parse(localStorage.wreck||'{}')};wreckLast=JSON.parse(localStorage.wreckLast||'null')}catch{}
 for(const[key,,opts]of LOOK)for(const[from,to]of[['tall','low'],['flat','flatTop'],['flat','flatLow']])if(key===to){   // 以前上下层混在一类里，把选过的挪到各自的类
   const mine=(hunt[from]||[]).filter(t=>opts.some(o=>o[0]===t));if(mine.length){hunt[to]=[...hunt[to]||[],...mine];hunt[from]=hunt[from].filter(t=>!mine.includes(t))}}
@@ -638,7 +638,7 @@ function keepWreck(r){
 }
 // 画飞船的程序。模型和贴图都从游戏安装目录里读，读不到就只列位置
 async function readModels(){
-  try{const code=await fetch('/ship.js');if(!code.ok)throw Error('游戏里还是旧模块，存档后从 Steam 重启一次游戏就能看到样子');const m=await import('/ship.js');await m.ready();const p=await m.parts();partTree=p.tree;partEmpty=p.empty;tints=p.tints;planOf=p.plan;mixOf=p.compose;clashOf=p.clash;ableOf=p.able;models=m;
+  try{const code=await fetch('/ship.js');if(!code.ok)throw Error('游戏里还是旧模块，存档后从 Steam 重启一次游戏就能看到样子');const m=await import('/ship.js');await m.ready();const p=await m.parts();partTree=p.tree;partEmpty=p.empty;tints=p.tints;planOf=p.plan;mixOf=p.compose;clashOf=p.clash;ableOf=p.able;aimOf=p.aim;models=m;
     if(hunt.hue?.length){hunt.main=[...hunt.main,...tints.filter(t=>hunt.hue.includes(t[1])).map(t=>t[0]),...hunt.hue.includes('橙')?[TINT_ORANGE]:[],...hunt.hue.includes('黑')?[TINT_BLACK]:[]]}delete hunt.hue;oldPicks();tidyParts();saveHunt();if(wreckWorker)siftShips();return m}   // 以前只能选色系，换成这个色系的全部色号
   catch(e){modelsWhy=e.message;return false}
   finally{if($('main').shown?.startsWith('wreck'))$('main').shown=''}
@@ -929,45 +929,48 @@ function tintPicker(key,label,hint){
   cap.setAttribute('aria-expanded',false);box.append(cap,el('small',{textContent:hint}),pane);fresh();return box
 }
 document.addEventListener('pointerdown',e=>{if(e.target.isConnected)for(const b of document.querySelectorAll('.tint,.limbBox,.seek'))if(!b.contains(e.target))b.hide?.()})
-function wreckStep(v){hunt.step=v;saveHunt();tintOpen=folded='';$('main').shown='x';$('main').scrollTop=0;$('side').of='';drawWreck();if(v==='look')tryOn();else drawShip()}
-// 预览：选什么马上画什么，没选的沿用上一张图里的，不等种子。种子另外在后台随便试，符合搭配的那一颗出来了再列出来
-let trying=null,forgers=[],tryTurn=0,tryTimer=0,forgeSpeed=2.5e7,cardSpeed=2.4e10   // 每秒大约试多少个种子，后一个是用 GPU，试起来以后按实际的算
+function wreckStep(v){hunt.step=v;saveHunt();tintOpen=folded='';$('main').shown='x';$('main').scrollTop=0;$('side').of='';drawWreck();if(v==='look')tryOn();else{stopForge();drawShip()}}   // 离开这一步就不接着算种子了，免得看不见还占着电脑
+// 预览：选什么马上画什么，没选的沿用上一张图里的，不等种子。种子另外在后台算，符合搭配的那一颗出来了再列出来
+let trying=null,forgers=[],tryTurn=0,tryTimer=0,forgeSpeed=1.5e7,cardSpeed=1e10   // 每秒大约试多少个种子，后一个是用 GPU，试起来以后按实际的算。能倒着算的，一个顶 trying.aim.gain 个
 const SOON=60,lasts=s=>s<1.5?'1 秒':s<90?`${Math.round(s)} 秒`:s<5400?`${Math.round(s/60)} 分钟`:s<129600?`${Math.round(s/3600)} 小时`:s<3.2e7?`${Math.round(s/86400)} 天`:s<3.2e9?`${Math.round(s/3.15e7)} 年`:'一百年以上'
 function tryOn(again){
   if(!models||hunt.step!=='look'||group!=='wreck')return
-  const{rule}=wreckRule(),ask=JSON.stringify([rule.main,rule.trim,rule.parts,rule.looks]);if(!again&&trying?.ask===ask)return drawTry()
+  const{rule}=wreckRule(),ask=JSON.stringify([rule.main,rule.trim,rule.parts,rule.looks]);if(!again&&trying?.ask===ask){soon();return drawTry()}
   stopForge();const from=again?null:trying?.last;let mix=mixOf(rule,from),loose='';const none=!mix||hueClash()||colourClash()
   if(!mix){mix=mixOf({...rule,trim:[]},from);loose=mix?'图里的副色是随便配的。':trying?.last?'图还是上一次的。':''}   // 凑不成的也留着图，只是说清楚
-  trying={ask,rule,mix,loose,last:mix||trying?.last,none:!!none,rare:oneIn(planOf(rule)),seed:null,real:false,busy:false,tries:0};drawTry()
-  if(!none&&trying.rare/forgeSpeed<=SOON)tryTimer=setTimeout(()=>forgeSeed(SOON*4),250)
+  const plan=planOf(rule);trying={ask,rule,plan,aim:none?{gain:1}:aimOf(plan),held:false,mix,loose,last:mix||trying?.last,none:!!none,rare:oneIn(plan),seed:null,real:false,busy:false,tries:0};soon();drawTry()
 }
+// 很快能算出来的自动算，亲手停过的、算过的不再自动开始
+function soon(){const t=trying;if(!t.none&&!t.held&&!t.seed&&!t.busy&&!t.broken&&t.rare/t.aim.gain/forgeSpeed<=SOON){clearTimeout(tryTimer);tryTimer=setTimeout(()=>{if(trying===t&&!t.busy&&!t.seed)forgeSeed(SOON*4)},250)}}
 function stopForge(){tryTurn++;clearTimeout(tryTimer);for(const w of forgers)w.postMessage({unforge:1});if(trying)trying.busy=false}
 // 计算种子。most 秒还没算出来就停，不给就一直算到有
 function forgeSeed(most){
-  const t=trying,p=planOf(t.rule),id=++tryTurn,since=performance.now();seedWorkers()
+  const t=trying,p=t.plan,id=++tryTurn,since=performance.now();seedWorkers()
   const got=forgers.map(()=>0);let left=forgers.length;Object.assign(t,{busy:true,gpu:false,seed:null,real:false,broken:'',tries:0})
   forgers.forEach((w,i)=>{
     w.onmessage=({data})=>{
       if(data.forged!==tryTurn||trying!==t||!t.busy)return
-      got[i]=data.tries;t.tries=got.reduce((a,b)=>a+b);const s=(performance.now()-since)/1000;if(s>3)forgeSpeed=t.tries/s
-      if(data.ship){stopForge();t.seed=data.ship}else if(data.over&&!--left)t.busy=false
+      got[i]=data.tries;t.tries=got.reduce((a,b)=>a+b);const s=(performance.now()-since)/1000;if(s>3)forgeSpeed=t.tries/t.aim.gain/s
+      if(data.ship){stopForge();t.seed=data.ship}else if(data.over&&!--left){t.busy=false;t.held=true}
       drawTry()}
     w.onerror=()=>{if(trying===t&&t.busy){stopForge();t.broken='计算种子的后台程序出错了，刷新页面再试。';drawTry()}}
-    w.postMessage({forge:{id,rule:t.rule,code:p.look?.code||'',paint:p.paint?.code||'',most:most?most*forgeSpeed/forgers.length:Infinity}})});drawTry()
+    w.postMessage({forge:{id,rule:t.rule,code:p.look?.code||'',paint:p.paint?.code||'',most:most?most*forgeSpeed*t.aim.gain/forgers.length:Infinity}})});drawTry()
 }
 const seedWorkers=()=>{if(!forgers.length)forgers=Array.from({length:Math.min(4,Math.max(1,(navigator.hardwareConcurrency||4)>>1))},()=>new Worker('/wreck.js',{type:'module'}))}
-// 用 GPU 算种子：模块另开的程序把可能合的挑出来，这里逐颗准确核对，合了就叫它停
+// 用 GPU 算种子：模块另开的程序把可能合的挑出来，这里逐颗准确核对，合了就叫它停。能倒着算的把格子一起给它，一批格子试完了还没有就换一批
 async function forgeCard(){
-  const t=trying,p=planOf(t.rule);stopForge();if(!p.look&&!p.paint)return forgeSeed()   // 什么都没选，随便一颗都合
+  const t=trying,p=t.plan;stopForge();if(!p.look&&!p.paint)return forgeSeed()   // 什么都没选，随便一颗都合
   const id=++tryTurn,mine=()=>tryTurn===id&&trying===t;seedWorkers();Object.assign(t,{busy:true,gpu:true,seed:null,real:false,broken:'',tries:0});drawTry()
   const ask=async(q,post)=>{let a;try{a=await fetch('/api/forge?'+new URLSearchParams(q),post?{method:'POST',headers:{'X-NMS-Live':'1'}}:{})}catch{throw Error('连不上游戏。')}if(a.status===404)throw Error('游戏里还是旧模块，存档后重启一次游戏才能用 GPU 加速。');const r=await a.json();if(!r.ok||r.problem)throw Error((r.error||r.problem)+'。');return r}
   const vet=seeds=>new Promise((done,no)=>{const w=forgers[0];w.onmessage=({data})=>{if(data.forged===id&&(data.ship||data.none))done(data.ship)};w.onerror=()=>no(Error('计算种子的后台程序出错了，刷新页面再试。'));w.postMessage({vet:{id,rule:t.rule,seeds}})})
-  let run=null,since=0
+  let run=null,since=0,before=0
+  const start=()=>ask({start:1,...p.look?{quick:p.look.code}:{},...p.paint?{paint:p.paint.code}:{},...t.aim.grid?{grid:t.aim.grid()}:{},full:hunt.full?1:0},true)
   try{
-    for(run=await ask({start:1,...p.look?{quick:p.look.code}:{},...p.paint?{paint:p.paint.code}:{},full:hunt.full?1:0},true);mine();run=await ask({id:run.id,since})){
-      since=run.next;t.tries=run.tries;if(run.rate)cardSpeed=run.rate;const ship=run.seeds.length&&await vet(run.seeds);if(!mine())break
+    for(run=await start();mine();run=await ask({id:run.id,since})){
+      if(t.aim.grid&&!run.aimed)throw Error('游戏里还是旧模块，存档后重启一次游戏才能用 GPU 加速。')
+      since=run.next;t.tries=before+run.tries*t.aim.gain;if(run.rate)cardSpeed=run.rate;const ship=run.seeds.length&&await vet(run.seeds);if(!mine())break
       if(ship){t.seed=ship;t.busy=false;break}
-      if(!run.on)throw Error('GPU 计算停了，请再点一次。')
+      if(run.over&&!run.seeds.length){before=t.tries;run=await start();since=0}else if(!run.on&&!run.over)throw Error('GPU 计算停了，请再点一次。')
       drawTry();await new Promise(r=>setTimeout(r,150))}
   }catch(e){if(mine()){t.busy=false;t.broken=e.message}}
   if(run)ask({stop:1,id:run.id},true).catch(()=>{})
@@ -990,13 +993,13 @@ function drawTry(){
   const no=hueClash()||colourClash()
   $('trySay').textContent=(no||(t.mix?'':'选的部件互相矛盾，拼不出来。'))+t.loose;$('trySay').hidden=!$('trySay').textContent;$('trySay').className='warn'
   for(const b of ['seedCpu','seedGpu'])if($(b))$(b).disabled=t.none
-  const box=$('trySeed'),slow=t.rare/forgeSpeed,fast=t.rare/cardSpeed,need=t.gpu?fast:slow,key=[t.ask,t.none,t.busy,t.gpu,t.busy&&Math.round(t.tries/1e7),t.seed?.seed,t.real,t.broken].join();if(box.key===key)return;box.key=key
+  const box=$('trySeed'),slow=t.rare/t.aim.gain/forgeSpeed,fast=t.rare/t.aim.gain/cardSpeed,need=t.gpu?fast:slow,key=[t.ask,t.none,t.busy,t.gpu,t.busy&&Math.round(t.tries/1e7),t.seed?.seed,t.real,t.broken].join();if(box.key===key)return;box.key=key
   if(t.none)return box.replaceChildren()
   const s=t.seed?.seed,say=x=>el('p',{className:'empty',textContent:x})
   box.replaceChildren(...s?[el('div',{className:'seed'},el('span',{textContent:'外观种子'}),el('code',{textContent:s}),el('button',{textContent:'复制',onclick(e){navigator.clipboard.writeText(s).then(()=>e.target.textContent='已复制',()=>e.target.textContent='复制不了')}}),el('button',{textContent:t.real?'看回预览':'看这颗种子的样子',onclick(){t.real=!t.real;drawTry()}})),say('这颗种子符合你选的，没选的部件和上面的预览会不一样。')]:
-    t.busy?[say(`正在计算种子${t.gpu?'（GPU 加速）':''}，已经试了 ${about(t.tries)}个${need>5?`，平均要${lasts(need).replace(/^\d/,' $&')}`:''}。`),...need>5?[el('button',{textContent:'停止计算',onclick(){stopForge();drawTry()}})]:[]]:
+    t.busy?[say(`正在计算种子${t.gpu?'（GPU 加速）':''}，${t.aim.gain>1?'相当于试了':'已经试了'} ${about(t.tries)}个${need>5?`，平均要${lasts(need).replace(/^\d/,' $&')}`:''}。`),...need>5?[el('button',{textContent:'停止计算',onclick(){t.held=true;stopForge();drawTry()}})]:[]]:
     t.broken?[say(t.broken+'不影响预览和搜索。')]:
-    need>SOON||t.tries?[say(`还没有外观种子。这种搭配大约每 ${about(t.rare)}艘才有一艘，点下面的“种子计算”平均要${lasts(slow).replace(/^\d/,' $&')}，用 GPU 加速平均 ${lasts(fast)}。`)]:[say('马上开始计算种子。')])
+    need>SOON||t.held?[say(`还没有外观种子。这种搭配大约每 ${about(t.rare)}艘才有一艘，点下面的“种子计算”平均要${lasts(slow).replace(/^\d/,' $&')}，用 GPU 加速平均 ${lasts(fast)}。`)]:[say('马上开始计算种子。')])
 }
 // 一艘船的样子，列成一行行
 function shipFacts(w){

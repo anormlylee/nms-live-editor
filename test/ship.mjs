@@ -1,7 +1,7 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
 import { execFileSync, spawn } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
-import { BLACK, Bin, HULL, Model, able, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { BLACK, ORANGE, Bin, HULL, Model, able, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -79,12 +79,26 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
           if (got !== want || !out.endsWith('D\n')) wrong.push([parts, main.length, trim.length, purple]); total += want.split('\n').length
         })
       }
-      // 种子计算：挑出来的真合条件、不重样，合的比例也和算出来的一样（少了就是漏，多了就是错）
-      const give = (from, look, hue, ms) => new Promise(done => { const p = spawn(card, ['seed', from, look, hue]); let out = ''; p.stdin.write('f'); p.stdout.setEncoding('utf8').on('data', t => out += t); p.on('close', () => done(out.slice(0, out.lastIndexOf('\n')).split('\n'))); setTimeout(() => p.stdin.end(), ms) })
-      const look7 = { parts: nine.map(x => x[1]) }, hue7 = { main: ['#3d87da'] }, p7 = planner(design, look7), c7 = painter(design.paint, hue7), lines = await give('FFFFFFFFF0000000', p7.code, c7.code, 1500), got7 = lines.filter(l => l[0] === 'S').flatMap(l => l.slice(2).split(' ')), tries7 = +lines.filter(l => l[0] === 'T').at(-1).split(' ')[1], mean7 = tries7 * p7.rate * c7.rate
-      ok(`GPU 种子计算：挑出来的都合条件，也不重样`, got7.length > 20 && new Set(got7).size === got7.length && got7.slice(0, 200).every(s => { const d = design(BigInt('0x' + s)); return look7.parts.every(id => d.parts.has(id)) && hues(d.coat)[0] === '#3d87da' }), got7.length)
-      ok(`GPU 种子计算：不漏不多（试了 ${Math.round(tries7 / 1e8)} 亿个，合的 ${got7.length} 个，应有约 ${Math.round(mean7)} 个）`, Math.abs(got7.length - mean7) < 6 * Math.sqrt(mean7), mean7)
-      ok('GPU 种子计算：条件读不懂时说明', (await give('0', 'x', '', 200)).join().startsWith('E ') || (await start(['seed', '0', 'x', ''])).startsWith('E '))
+      // 种子计算：挑出来的真合条件、不重样，合的比例也和算出来的一样（少了就是漏，多了就是错）。条件挑成一批能碰上十来颗的，几百颗才看得准
+      const paint8 = design.paint.list
+      const give = (look, hue, grid, ms) => new Promise(done => { const p = spawn(card, ['seed', 'FFFFFFFFF0000000', look, hue, ...grid ? [grid] : []]); let out = ''; p.stdin.write('f'); p.stdout.setEncoding('utf8').on('data', t => out += t); p.on('close', () => { const l = out.slice(0, out.lastIndexOf('\n')).split('\n'); done({ said: l, seeds: l.filter(x => x[0] === 'S').flatMap(x => x.slice(2).split(' ')), tries: +(l.filter(x => x[0] === 'T').at(-1)?.split(' ')[1] || 0) }) }); setTimeout(() => p.stdin.end(), ms) })
+      const both = (ids, hue) => { const p = planner(design, { parts: ids }), c = hue && painter(design.paint, hue), f = forger(p.code, c?.code); return { ids, p: p.code, c: c?.code || '', rate: p.rate * (c?.rate || 1), gain: f.gain, grid: f.grid, fits: s => { const d = design(BigInt('0x' + s)), [m, t] = hues(d.coat); return ids.every(id => d.parts.has(id)) && (!hue?.main || hue.main.includes(m)) && (!hue?.trim || hue.trim.includes(t)) } } }
+      // 挑一艘够少见的真船，要它的全部部件：一批最多给 32 颗，太常见会给不全。最上层的部件和涂装用的是挨着的随机数，不完全互不相干，所以先用处理器量一下实际比例
+      const roots = new Set(design.tree.flat().map(o => o.id)), rareOf = (hue, least) => {
+        for (const s of seeds.slice(0, 5000)) {
+          const ids = [...design(s).parts]; if (1 / (planner(design, { parts: ids }).rate || 1) < least || !able(design, { parts: ids, ...hue })) continue
+          const q = both(ids, hue), rare = 1 / q.rate / (hue ? q.gain : 1); if (rare < least || rare > least * 3) continue
+          const top = both(ids.filter(id => roots.has(id)), hue), f = forger(top.p, top.c); let hits = 0, tries = 0; while (hits < 4000) { const g = f(1e6); tries += g.tries; hits += !!g.seed } q.rate *= hits / (tries * top.rate); return q
+        }
+      }, close = (n, mean, same) => n > 300 && Math.abs(n - mean) < 4 * Math.sqrt(same * mean) + .03 * mean
+      const roll7 = rareOf(null, 6e7); const g7 = await give(roll7.p, '', '', 3000), mean7 = g7.tries * roll7.rate
+      ok(`GPU 种子计算：不漏不多（${g7.seeds.length} 颗，应有约 ${Math.round(mean7)} 颗），都合条件，不重样`, close(g7.seeds.length, mean7, 1) && new Set(g7.seeds).size === g7.seeds.length && g7.seeds.slice(0, 200).every(roll7.fits), [1 / roll7.rate, g7.said.at(-1)])
+      for (const [name, hue] of [['主色和副色', { main: [paint8[3], paint8[9]], trim: [paint8[5]] }], ['只有主色', { main: [paint8[7]] }], ['黑色涂装配副色', { main: [BLACK], trim: [paint8[1], paint8[2]] }]]) {
+        const q = rareOf(hue, 3e7), all = []; let tries = 0; for (let k = 0; k < 6; k++) { const g = await give(q.p, q.c, q.grid(), 1000); all.push(...g.seeds); tries += g.tries }
+        const mean = tries * q.gain * q.rate, kinds = new Set(all).size
+        ok(`GPU 倒着算：${name}，一个顶 ${Math.round(q.gain)} 个，不漏不多（${all.length} 颗，应有约 ${Math.round(mean)} 颗），都合条件`, q.gain > 20 && close(all.length, mean, 1.3) && kinds > all.length * .75 && all.slice(0, 300).every(q.fits), [1 / q.rate / q.gain, kinds])
+      }
+      ok('GPU 种子计算：条件或格子读不懂时说明', (await give('x', '', '', 200)).said.join().startsWith('E ') && (await give(roll7.p, '', '3,1,2', 200)).said.join().startsWith('E ') && (await give(roll7.p, '', '2,' + '1,'.repeat(258) + '0,0,0,0', 200)).said.join().startsWith('E '))
       for (const j of jobs) await j(); ok(`GPU 搜索：${jobs.length} 种随机条件，和处理器算的逐条相同`, !wrong.length && total > 20000, JSON.stringify([total, wrong.slice(0, 3)]))
     }
   }
@@ -101,6 +115,16 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   const g9 = forger(code9), t0 = Date.now(); let tries = 0, hit; while (!hit && Date.now() - t0 < 30000) { const g = g9(1e6); tries += g.tries; hit = g.seed } ok(`出种子：一百多万艘才有一艘的也配得出（每秒试 ${Math.round(tries / (Date.now() - t0 + 1) / 100) / 10} 百万个）`, hit && nine.every(x => real(design(hit).parts).has(x[1]) || design(hit).parts.has(x[1])), tries)
   send({ forge: { id: 5, rule: { ...blue, parts: ['_PIT_B'] }, code: planner(design, { parts: ['_PIT_B'] }).code, paint: painter(paint, blue).code, most: 1e8 } }); await until(() => said.some(m => m.forged === 5 && m.ship)); const gem = said.find(m => m.forged === 5 && m.ship).ship; ok('后台能配一艘出来', gem?.main === '#3d87da' && gem.parts.includes('_PIT_B') && hues(design(BigInt('0x' + gem.seed)).coat)[0] === '#3d87da', JSON.stringify(gem))
   const plain9 = forger(planner(design, { parts: ['_PIT_B'] }).code, '')(1e5); ok('出种子：没选颜色也配得出', plain9.seed && design(plain9.seed).parts.has('_PIT_B'))
+  // 倒着算：每一颗都合颜色和头几个部件，碰上的比例和随便试算出来的一样，几种颜色机会也一样
+  const tone60 = paint.list, trial = (name, parts, hue, least) => {
+    const p = parts.length ? planner(design, { parts }) : { code: '', rate: 1 }, c = hue ? painter(paint, hue) : { code: '', rate: 1 }, f = forger(p.code, c.code), seen = new Map, end = Date.now() + 2500; let tries = 0, hits = 0, good = true
+    while (hits < 3000 && Date.now() < end) { const g = f(2e5); tries += g.tries; if (!g.seed) continue; if (hits++ < 400) { const d = design(g.seed), h = hues(d.coat); good &&= parts.every(id => d.parts.has(id)) && (!hue?.main || hue.main.includes(h[0])) && (!hue?.trim || hue.trim.includes(h[1])); seen.set(h.join(), (seen.get(h.join()) || 0) + 1) } }
+    const mean = tries * p.rate * c.rate; ok(`倒着算：${name}，一个顶 ${Math.round(f.gain)} 个，碰上 ${hits} 颗，应有约 ${Math.round(mean)} 颗`, good && f.gain >= least && hits > 200 && Math.abs(hits - mean) < 5 * Math.sqrt(mean) + .02 * mean, [[...seen].slice(0, 6), tries]); return seen
+  }
+  const pairOf = trial('主副各一种', [], { main: [tone60[3]], trim: [tone60[9]] }, 10000); ok('倒着算：只出要的那一种搭配', [...pairOf.keys()].join() === tone60[3] + ',' + tone60[9], [...pairOf])
+  const fourOf = trial('主色两种、副色两种', [], { main: [tone60[3], tone60[4]], trim: [tone60[9], tone60[10]] }, 2000); ok('倒着算：四种搭配都出得来', fourOf.size === 4 && Math.min(...fourOf.values()) > 40, [...fourOf])
+  trial('主色一种', [], { main: [tone60[7]] }, 20); trial('没有副色的单色', [], { main: [tone60[7]], trim: [''] }, 200); trial('黑色涂装配副色', [], { main: [BLACK], trim: [tone60[2]] }, 200); trial('主色含亮橙', [], { main: [ORANGE, tone60[2]] }, 2); trial('一半的颜色', [], { main: tone60.slice(5, 40), trim: tone60.slice(20, 50) }, 2)
+  trial('只选部件', ['_PIT_B', '_WINGSU_LEGS'], null, 2); trial('部件加颜色', ['_PIT_B', '_WINGSU_LEGS'], { main: [tone60[3]], trim: [tone60[9]] }, 10000)
   // 部件和颜色凑不凑得到一起：最上层的每一种组合配四种涂装，和两万艘真抽出来的对
   const tops = design.tree.filter(g => g.length > 1), kindOf = c => +/OVERLAY\.(\d)/i.exec(c.find(l => l.layer === 'OVERLAY').file)[1] - 1, seenTop = new Set(seeds.map(s => { const d = design(s); return [...tops.map(g => g.find(o => d.parts.has(o.id)).id), kindOf(d.coat)].join() })), wrongTop = []
   discord(design, { parts: ['_PIT_B'], main: ['#ec6928'] }); let combos = 0

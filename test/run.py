@@ -508,6 +508,12 @@ try:
         ok("GPU 种子计算：给的种子都合条件", d["ok"] and d["on"] and d["tries"] > 0 and len(d["seeds"]) > 5 and all(fit([0, 0, s]) for s in d["seeds"]), d); ok("GPU 种子计算：不打断坐标搜索", wcall({}, "GET")["on"] and len(running()) == 2, running())
         e = forge({"id": a["id"], "since": d["next"]}, "GET"); ok("GPU 种子计算：接着取不重复", not set(e["seeds"]) & set(d["seeds"]))
         b = forge({"start": 1, "quick": RULE}); c = forge({"stop": 1, "id": a["id"]}); ok("GPU 种子计算：迟到的叫停不影响新的一次", b["id"] > a["id"] and c["on"]); c = forge({"stop": 1, "id": b["id"]}); ok("GPU 种子计算：能叫停，程序也退出", not c["on"] and soon(lambda: len(running()) == 1), running()); wcall({"stop": 1})
+        node = shutil.which("node"); ASK = "1.8.-1.-1.-1.-1.-1.-1.-1.0"
+        if node:   # 倒着算：格子由面板编好带过来
+            grid = subprocess.run([node, "--input-type=module", "-e", f"import {{ forger }} from '{R}/web/nms.js'; console.log(forger('{ASK}', '').grid())"], capture_output=True, text=True).stdout.strip()
+            a = forge({"start": 1, "quick": ASK, "grid": grid}); got = soon(lambda: forge({"id": a["id"]}, "GET")["seeds"]); d = forge({"id": a["id"]}, "GET"); forge({"stop": 1, "id": a["id"]})
+            ok("GPU 种子计算：带着格子就倒着算", a["ok"] and a["aimed"] and got and not d["problem"], (len(grid), a, d["problem"])); ok("GPU 种子计算：不带格子时说明是随便试", b["aimed"] is False)
+        ok("GPU 种子计算：拒绝读不懂的格子", "读不懂" in forge({"start": 1, "quick": ASK, "grid": "x;1"}).get("error", "")); a = forge({"start": 1, "quick": ASK, "grid": "1,2,3"}); ok("GPU 种子计算：格子残缺时停下并说明", soon(lambda: "读不懂" in forge({"id": a["id"]}, "GET")["problem"]) and not forge({"id": a["id"]}, "GET")["on"])
         ok("GPU 种子计算：没选样子或条件读不懂时拒绝", "先选样子" in forge({"start": 1}).get("error", "") and "读不懂" in forge({"start": 1, "quick": "x"}).get("error", "")); ok("没有面板标记不能计算种子", http("/api/forge?start=1&quick=" + RULE, "POST")[0] == 403)
         ok("GPU 搜索：没选样子不能找", "先选样子" in wcall({"start": 1, "card": 1}).get("error", "")); ok("GPU 搜索：拒绝超出范围的进度", "进度" in wcall({"start": 1, **NONE, "mark": "1,0,0"}).get("error", "") and "进度" in wcall({"start": 1, **NONE, "mark": "0,4294967296,0"}).get("error", ""))
     for q in ("x", "100", f"100.{ids}", f"100.{ids}.1", f"2000.{ids}.1.1", f"100.{ids}.g.1"): ok(f"快速搜索：拒绝读不懂的颜色 {q[:6]}…{q[-4:]}", "读不懂" in wcall({"start": 1, "paint": q}).get("error", ""), q[-20:])

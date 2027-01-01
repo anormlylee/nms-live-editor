@@ -2125,7 +2125,7 @@ static Card gCard;
 struct Forge {
     Card card;
     int id = 0;
-    bool on = false;
+    bool on = false, aimed = false, over = false;            // aimed：按面板给的格子倒着算，一个顶很多个
     uint64_t tries = 0, polled = 0;
     double rate = 0;
     std::string problem;
@@ -2147,6 +2147,7 @@ static void forgeFrame() {
             for (size_t at = 2; at + 16 <= l.size() && s.seeds.size() < 20000; at += 17) s.seeds.push_back(l.substr(at, 16));
             continue;
         }
+        if (got > 0 && l == "O") { s.on = false, s.over = true, s.card.stop(); return; }   // 这批格子试完了，面板会换一批再来
         s.problem = "GPU 计算停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")), say("%s", s.problem.c_str());
         s.on = false, s.card.stop();
         return;
@@ -2165,20 +2166,24 @@ static std::string forgeSeeds(const Args &a, bool set) {
             const std::string look = text("quick"), paint = text("paint");
             if (look.empty() && paint.empty()) return fail("要先选样子或颜色");
             if (!Filter(look, paint).ok()) return fail("样子的条件读不懂，请刷新面板再试");
-            s.id++, s.tries = 0, s.rate = 0, s.problem.clear(), s.seeds.clear();
+            const std::string grid = text("grid");
+            if (grid.find_first_not_of("0123456789abcdefABCDEF.,+-") != std::string::npos) return fail("样子的条件读不懂，请刷新面板再试");
+            s.id++, s.aimed = !grid.empty(), s.over = false, s.tries = 0, s.rate = 0, s.problem.clear(), s.seeds.clear();
             uint64_t first;
             arc4random_buf(&first, sizeof first);
             char from[24];
             snprintf(from, sizeof from, "%llX", static_cast<unsigned long long>(first));
-            if (!s.card.start({"seed", from, look, paint})) return fail("GPU 程序打不开，请重新编译或改用不加速的");
+            std::vector<std::string> ask{"seed", from, look, paint};
+            if (s.aimed) ask.push_back(grid);
+            if (!s.card.start(ask)) return fail("GPU 程序打不开，请重新编译或改用不加速的");
             if (text("full") == "1") s.card.tell('f');
             s.on = true;
         }
     }
     s.polled = micros();
     const size_t from = id == s.id ? std::min<size_t>(std::max(0, since), s.seeds.size()) : 0, to = std::min(s.seeds.size(), from + 500);
-    char b[160];
-    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"tries\":%llu,\"rate\":%.0f,\"next\":%zu,\"problem\":", s.id, s.on ? "true" : "false", static_cast<unsigned long long>(s.tries), s.rate, to);
+    char b[200];
+    snprintf(b, sizeof b, "{\"ok\":true,\"id\":%d,\"on\":%s,\"aimed\":%s,\"over\":%s,\"tries\":%llu,\"rate\":%.0f,\"next\":%zu,\"problem\":", s.id, s.on ? "true" : "false", s.aimed ? "true" : "false", s.over ? "true" : "false", static_cast<unsigned long long>(s.tries), s.rate, to);
     std::string out = b + quote(s.problem) + ",\"seeds\":[";
     for (size_t i = from; i < to; i++) out += (i > from ? ",\"" : "\"") + s.seeds[i] + "\"";
     return out + "]}";
