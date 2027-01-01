@@ -1,7 +1,7 @@
 // 用真实游戏文件核对飞船外观的算法。标准答案与“无人深空助手”的结果逐项相同，恢复-ψ 那艘还与真机画面核对过
 // 用法：node test/ship.mjs http://127.0.0.1:端口   每行以 + 或 - 开头，表示通过或失败
 import { execFileSync, spawn } from 'child_process'; import { mkdtempSync, rmSync } from 'fs'; import { tmpdir } from 'os'
-import { BLACK, Bin, HULL, Model, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
+import { BLACK, Bin, HULL, Model, able, chooser, composer, designer, discord, forger, hues, painter, planner, drawn, leaves, material, pose, solid } from '../web/nms.js'
 const get = async p => { const r = await fetch(process.argv[2] + '/game/' + p.replace(/\\/g, '/').toLowerCase()); if (!r.ok) throw Error(await r.text()); return r.arrayBuffer() }
 let bad = 0; const ok = (name, good, info = '') => { console.log((good ? '+ ' : '- ') + '飞船外观：' + name + (good ? '' : '  ' + info)); if (!good) bad++ }
 const KNOWN = [
@@ -103,6 +103,13 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   const white = ['#e6e6e6', '#eff5fb', '#d5e2f1', '#f3f3f3'], no = discord(design, { parts: ['_PIT_B', '_TOPFLAP_A', '_WINGS_V', '_SKIRT_A'], main: white, trim: white })
   ok('凑不到一起时只说真正有关的那两项', JSON.stringify(no) === '{"parts":[["_PIT_B"],["_TOPFLAP_A"]],"kinds":[0,1]}', JSON.stringify(no)); ok('凑得到一起的不误报', !discord(design, { parts: ['_PIT_B', '_TOPFLAP_A'], main: white }) && !discord(design, { parts: ['_PIT_A', '_TOPFLAP_A'], main: white, trim: white }) && !discord(design, { parts: ['_PIT_B', '_TOPFLAP_A'] }))
   ok('选下层的部件也认得出上层的冲突', discord(design, { parts: ['_LIGHTS_G8', '_TOPFLAP_A'], main: white, trim: white })?.parts[0][0] === '_PIT_B')
+  // 颜色菜单灰掉的，就是真没有的：主色副色成对地和两万艘真抽出来的比，真有的一个都不许灰
+  const pairs = new Set(seeds.map(s => hues(design(s).coat).join())), list9 = paint.list, blocked = [...pairs].filter(p => { const [m, t] = p.split(','); return !able(design, { main: [m], trim: [t] }) })
+  ok(`颜色：真船上有的 ${pairs.size} 对主色副色都能选`, !blocked.length, blocked.slice(0, 5).join('；'))
+  const none8 = [[BLACK, ''], ['#ec6928', list9[3]], ...list9.filter(c => c !== BLACK && c !== '#ec6928').map(c => [c, c])].filter(([m, t]) => able(design, { main: [m], trim: [t] }) || painter(paint, { main: [m], trim: [t] }).rate || pairs.has(m + ',' + t))
+  ok('颜色：纯黑、亮橙配副色、主副同色都选不出来', !none8.length, none8.slice(0, 5).join('；'))
+  ok('颜色：同色里多选一个就又有了', able(design, { main: list9.slice(0, 2), trim: list9.slice(0, 1) }) && able(design, { main: [BLACK, list9[0]], trim: [''] }))
+  ok('颜色：和选好的部件凑不到一起的也认得出', !able(design, { parts: ['_PIT_B', '_TOPFLAP_A'], main: [BLACK] }) && able(design, { parts: ['_PIT_B'], main: [BLACK] }) && able(design, { parts: ['_PIT_B', '_TOPFLAP_A'], main: [list9[0]], trim: [''] }))
   // 预览：不等种子拼出来的船，选的都有，没选的沿用上一张
   const mix = composer(design, real), missed = [], odd9 = []; let was = null; const has = (o, id) => real.seen.has(id) ? o.seen.includes(id) : o.parts.has(id)
   for (const id of every) { was = mix({ parts: [id] }, was); if (!was || !has(was, id)) { missed.push(id); was = null } } ok(`预览：${every.length} 个零件选项单独选，拼出来的船上都有`, !missed.length, missed.join())

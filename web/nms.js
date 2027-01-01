@@ -147,7 +147,8 @@ function tints(layers, palettes) {
 export function painter(paint, { main = [], trim = [] }) {
   if (!paint || !main.length && !trim.length) return null
   const m = c => !main.length || main.includes(c), t = c => !trim.length || trim.includes(c), all = 2n ** 64n - 1n, mask = f => paint.list.every(f) ? all : paint.list.reduce((n, c, i) => f(c) ? n | 1n << BigInt(i) : n, 0n)
-  const coats = [[m(ORANGE) && t('') ? all : 0n, all], [t('') ? mask(m) : 0n, all], [m(BLACK) ? mask(t) : 0n, all], [mask(t), mask(m)]], part = b => paint.ids.filter(i => b >> BigInt(i) & 1n).length / 64
+  const tm = mask(t), mm = mask(m), same = tm === mm && !(tm & tm - 1n)   // 两色涂装的主色和副色一定不同：两边都只剩同一个颜色，就是没有
+  const coats = [[m(ORANGE) && t('') ? all : 0n, all], [t('') ? mm : 0n, all], [m(BLACK) ? tm : 0n, all], same ? [0n, 0n] : [tm, mm]], part = b => paint.ids.filter(i => b >> BigInt(i) & 1n).length / 64
   return { code: [paint.skip, ...paint.ids, ...coats.flat().map(b => b.toString(16))].join('.'), rate: coats.reduce((n, [a, b]) => n + part(a) * part(b), 0) / coats.length }
 }
 // 随便试种子的快筛：和 src/looks.h 里的一样算法，用普通的数算，比大整数快几十倍。返回的函数一次试几个，碰上合条件的就停
@@ -279,6 +280,11 @@ export function discord(design, rule) {
   if (!design.paint) return null
   const { can, limits, kinds } = design.roots ||= rooted(design), own = limits(rule), want = kinds(rule); if (!want.includes(true) || can(own, want)) return null
   return { parts: own.filter((_, i) => can(own.filter((_, k) => k !== i), want)), kinds: want.flatMap((_, k) => can(own, want.map((_, i) => i === k)) ? [k] : []) }
+}
+// 这样的部件和颜色，有没有哪一艘船同时满足。颜色菜单用它把选了也没有船的颜色灰掉
+export function able(design, rule) {
+  if (!design.paint) return true
+  const { can, limits, kinds } = design.roots ||= rooted(design), want = kinds(rule); return want.includes(true) && can(limits(rule), want)
 }
 // 不等种子，直接按条件拼一艘出来看：选了的照做，没选的沿用 last 里的，last 里没有合适的才随便抽。部件自相矛盾、拼不出来时返回 null
 export function composer(design, real) {

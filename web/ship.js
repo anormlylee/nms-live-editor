@@ -1,5 +1,5 @@
 // 画拦截机：零件、涂装、颜色、模型、贴图全部在用的时候从游戏安装目录里取。缩略图、零件小图、立体查看共用一块显卡画布，模型和贴图只加载一次
-import { Bin, HULL, Model, composer, designer, discord, hueOf, painter, planner, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
+import { Bin, HULL, Model, able, composer, designer, discord, hueOf, painter, planner, drawn, get, leaves, material, mul, pose, solid, unit } from './nms.js'
 // 记住算过的结果；失败的不记，下次再试
 const memo = f => { const m = new Map; return k => { if (!m.has(k)) { const v = f(k); m.set(k, v); v?.catch?.(() => m.delete(k)) } return m.get(k) } }
 const bin = memo(async p => new Bin(await get(p)))
@@ -11,8 +11,8 @@ const plans = memo(() => designer()), solids = memo(() => solid()), seeded = mem
 const design = ship => typeof ship === 'string' ? seeded(ship) : ship
 
 export const ready = () => plans()   // 能读到游戏文件就算备好了
-// tints 是所有颜色和各自的色系；plan 把条件编成筛法；compose 不等种子直接拼一艘；clash 查部件和颜色能不能凑到一起。整棵零件树；empty 说明哪些选项是空的
-export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id), tints: (d.paint?.list || []).map(c => [c, hueOf(c)]), plan: rule => ({ look: planner(d, rule), paint: painter(d.paint, rule) }), compose: composer(d, real), clash: rule => discord(d, rule) } }
+// tints 是所有颜色和各自的色系；plan 把条件编成筛法；compose 不等种子直接拼一艘；clash 查部件和颜色为什么凑不到一起，able 只说有没有这样的船。整棵零件树；empty 说明哪些选项是空的
+export const parts = async () => { const [d, real] = await Promise.all([plans(), solids()]); return { tree: d.tree, empty: id => !real.seen.has(id), tints: (d.paint?.list || []).map(c => [c, hueOf(c)]), plan: rule => ({ look: planner(d, rule), paint: painter(d.paint, rule) }), compose: composer(d, real), clash: rule => discord(d, rule), able: rule => able(d, rule) } }
 export { hueOf }
 
 // 选中的零件对应哪些网格。only 给了就只留这些零件上的
@@ -73,8 +73,12 @@ void main(){
   o=vec4(tone(col*(1.-me)*(amb+nl*1.45) + D*G*Fr*nl*2. + sky(reflect(-E,N),r)*Fe*mix(1.,.55,r)), 1.);
 }`
 const FORMAT = { DXT1: ['s3tc', 'COMPRESSED_RGBA_S3TC_DXT1_EXT', 8], DXT5: ['s3tc', 'COMPRESSED_RGBA_S3TC_DXT5_EXT', 16], ATI1: ['rgtc', 'COMPRESSED_RED_RGTC1_EXT', 8], ATI2: ['rgtc', 'COMPRESSED_RED_GREEN_RGTC2_EXT', 16], DX10: ['bptc', 'COMPRESSED_RGBA_BPTC_UNORM_EXT', 16] }
-const stage = memo(async () => {
+// 显卡太忙或重置时，浏览器会收回画布，上面的模型和贴图全部作废。这时丢掉旧画布，正在看的那几个重新画
+let theStage = null; const views = new Set
+const stage = () => theStage ||= build().catch(e => { theStage = null; throw e })
+const build = async () => {
   const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2', { antialias: true }); if (!gl) throw Error('浏览器不支持立体画面')
+  canvas.addEventListener('webglcontextlost', () => { theStage = null; setTimeout(() => views.forEach(f => f()), 500) })
   const program = (...src) => {
     const p = gl.createProgram()
     src.forEach((s, i) => { const h = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h) })
@@ -156,7 +160,7 @@ precision highp float; uniform sampler2D c; out vec4 o; void main(){ o=textureLo
     gl.bindVertexArray(null); const g = to.getContext('2d'); g.clearRect(0, 0, w, h); g.drawImage(canvas, 0, 0); return gl.getError()
   }
   return { prepare, draw, find: async name => { const [d, real] = await Promise.all([plans(), solids()]); for (let i = 1n; i < 4000n; i++) { const s = i * 0x9E3779B97F4A7C15n & 0xFFFFFFFFFFFFFFFFn; const p = d(s).parts; if ((real.seen.has(name) ? real(p) : p).has(name)) return s.toString(16).padStart(16, '0') } throw Error('没有带 ' + name + ' 的船') } }
-})
+}
 
 const shoot = async (ship, look, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; (await stage()).draw(await ship, c, look); const png = c.toDataURL().split(',')[1]; if (!png) throw Error('画不出来'); return URL.createObjectURL(new Blob([Uint8Array.from(atob(png), v => v.charCodeAt(0))], { type: 'image/png' })) }   // 不用 toBlob：页面在后台时浏览器会让它每张拖一秒
 // 一艘船的缩略图
@@ -176,7 +180,7 @@ export function mount(box, seed) {
   canvas.onpointermove = e => { if (at) { spin((e.clientX - at[0]) / 150, (e.clientY - at[1]) / 150); at = [e.clientX, e.clientY] } }
   canvas.addEventListener('wheel', e => { e.preventDefault(); near(Math.exp(-e.deltaY / 500)) }, { passive: false })
   canvas.onkeydown = e => { const k = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, -.12], ArrowDown: [0, .12] }[e.key]; if (k) spin(...k); else if (e.key === '+' || e.key === '=') near(1.15); else if (e.key === '-') near(1 / 1.15); else return; e.preventDefault() }
-  const size = new ResizeObserver(draw); size.observe(canvas); box.replaceChildren(canvas, bar, note); load()
+  const size = new ResizeObserver(draw); size.observe(canvas); views.add(load); box.replaceChildren(canvas, bar, note); load()
   // 换一艘时视角不变，新的读好之前先留着旧的
-  return Object.assign(() => { gone = true; size.disconnect() }, { show(next) { seed = next; load() } })
+  return Object.assign(() => { gone = true; size.disconnect(); views.delete(load) }, { show(next) { seed = next; load() } })
 }
