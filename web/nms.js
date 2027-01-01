@@ -172,7 +172,7 @@ export function forger(code, paint) {
   const s = crypto.getRandomValues(new Uint32Array(4)), roll = () => { const t = s[1] << 9, r = s[0] + s[3] >>> 0; s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3]; s[2] ^= t; s[3] = s[3] << 11 | s[3] >>> 21; return r }
   return many => { for (let k = 1; k <= many; k++) { const lo = roll(), hi = roll(); if (fits(root, lo, hi) && (!coats || tinted(lo, hi))) return { tries: k, seed: BigInt(hi) << 32n | BigInt(lo) } } return { tries: many } }
 }
-// 快速找用：把筛选条件编成给模块的筛法（格式见 src/looks.h）。只看抽中了哪些零件，宁可放宽也不漏，准确的筛选仍由 chooser 做。
+// 快速搜索用：把筛选条件编成给模块的筛法（格式见 src/looks.h）。只看抽中了哪些零件，宁可放宽也不漏，准确的筛选仍由 chooser 做。
 // 返回 code 和 rate（大约多少艘里合一艘的倒数）；没有能提前筛的条件时返回 null
 export function planner({ tree, shape }, { parts = [], looks = [] }) {
   const picked = new Set(parts), under = o => o.kids.flat().some(k => picked.has(k.id) || under(k))

@@ -52,7 +52,7 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
   const nine = [['座舱 2', '_PIT_B', 3], ['三叉', '_LIGHTS_C1', 12], ['上翼反折', '_WINGSO_OFLIP', 4], ['副翼', '_EXTRAWINGS_TOPS4Q', 2], ['腿', '_WINGSU_LEGS', 4], ['竖翼', '_WINGS_V', 3], ['护鼻', '_AFRONT_SNOUT2', 2], ['尖翼', '_AALTSKIRT_A', 2], ['机身 1', '_SKIRT_A', 2], ['光斑 1', '_ENGINEFLAME_1', 7], ['裙板 1', '_ASKIRTING_A6', 8]], real9 = nine.reduce((n, x) => n * x[2], 1)   // 每组几选一，乘起来就是真正的少见程度
   o = await ask(8, [], nine); ok('极少见的估得出大约多少见，也不误报冲突', o.odds === 0 && !o.clash.length && o.guess > real9 / 2.5 && o.guess < real9 * 2.5, JSON.stringify([real9, o]))
   globalThis.fetch = net
-  // 快速找的筛法：面板编、模块（C++）算，拿两万个种子和准确的筛选对，一艘都不许漏，入围比例也要和预计的一样
+  // 快速搜索的筛法：面板编、模块（C++）算，拿两万个种子和准确的筛选对，一艘都不许漏，入围比例也要和预计的一样
   const dir = mkdtempSync(tmpdir() + '/nms-looks-'), tool = dir + '/looks', here = new URL('.', import.meta.url).pathname; execFileSync('clang++', ['-std=c++17', '-O2', '-o', tool, here + 'looks.cpp'])
   const seeds = Array.from({ length: 20000 }, (_, i) => BigInt.asUintN(64, BigInt(i + 7) * 0x9E3779B97F4A7C15n)), flock = seeds.map(s => { const x = design(s).parts, v = real(x); return [p => v.has(p), p => x.has(p) && !v.has(p)] }), run = (code, list, paint, ...more) => execFileSync(tool, [code || '-', paint || '-', ...more], { input: list.join('\n'), maxBuffer: 1e8 }).toString().trim().split('\n')
   const every = []; (function walk(L) { for (const g of L) for (const o of g) { if (g.length > 1) every.push(o.id); walk(o.kids) } })(design.tree)
@@ -62,13 +62,13 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
     const c = chooser(design.tree, p => !real.seen.has(p), new Set(r.parts || [])), pass = run(plan.code, seeds.map(s => s.toString(16))).map(l => l[0] === '1'), n = pass.filter(Boolean).length, near = plan.rate * seeds.length
     flock.forEach(([has, bare], i) => { if (!pass[i] && (!r.parts || c(has, bare)) && (r.looks || []).every(({ every: all, opts }) => opts[all ? 'every' : 'some'](o => o.has ? o.has.some(has) : !o.none.some(has)))) lost++ }); if (Math.abs(n - near) > 5 * Math.sqrt(near) + 5) off.push([r, n, near])
   }
-  ok(`快速找的筛法：${rules.length} 种条件都不漏，入围比例与预计一致`, !lost && !off.length, JSON.stringify([lost, off.slice(0, 3)]))
-  ok('快速找的筛法：互相矛盾的条件直接说没有', planner(design, { looks: [look('_WINGSO_OFLIP'), look('_WINGS1_O')] }).rate === 0); ok('快速找的筛法：没选样子就没有筛法', planner(design, {}) === null && planner(design, { looks: [{ opts: [{ none: ['_WINGS_V'] }] }] }) === null)
-  // 显卡找：同样的筛法翻成显卡程序，挑出来的应当和处理器算的逐条相同，次序也一样
+  ok(`快速搜索的筛法：${rules.length} 种条件都不漏，入围比例与预计一致`, !lost && !off.length, JSON.stringify([lost, off.slice(0, 3)]))
+  ok('快速搜索的筛法：互相矛盾的条件直接说没有', planner(design, { looks: [look('_WINGSO_OFLIP'), look('_WINGS1_O')] }).rate === 0); ok('快速搜索的筛法：没选样子就没有筛法', planner(design, {}) === null && planner(design, { looks: [{ opts: [{ none: ['_WINGS_V'] }] }] }) === null)
+  // GPU 搜索：同样的筛法翻成显卡程序，挑出来的应当和处理器算的逐条相同，次序也一样
   {
     const card = here + '../build/nmsgpu', start = args => new Promise(done => { const p = spawn(card, args.map(String)); let out = ''; p.stdout.setEncoding('utf8').on('data', t => out += t); p.on('close', () => done(out)) })   // 输入要一直开着，断了它就退出
     let n = 7, total = 0; const roll = k => (n = n * 48271 % 2147483647) % k, tints = design.paint.list, wrong = [], jobs = []
-    if ((await start([0, 0, 0, 1, 0, 1, '1.2.-1.-1', '', 0])).startsWith('E ')) console.log('跳过  显卡找和处理器比对（没有能用的显卡）')
+    if ((await start([0, 0, 0, 1, 0, 1, '1.2.-1.-1', '', 0])).startsWith('E ')) console.log('跳过  GPU 搜索和处理器比对（没有能用的显卡）')
     else {
       for (let t = 0; t < 24; t++) {
         const parts = Array.from({ length: 1 + roll(3) }, () => every[roll(every.length)]), main = roll(2) ? Array.from({ length: 1 + roll(12) }, () => tints[roll(tints.length)]).concat(roll(3) ? [] : [BLACK]) : [], trim = roll(3) ? [] : ['', tints[roll(tints.length)]]
@@ -79,7 +79,7 @@ ok('空的零件不算，互斥的零件不会同时有', bare > 10 && bare < 80
           if (got !== want || !out.endsWith('D\n')) wrong.push([parts, main.length, trim.length, purple]); total += want.split('\n').length
         })
       }
-      for (const j of jobs) await j(); ok(`显卡找：${jobs.length} 种随机条件，和处理器算的逐条相同`, !wrong.length && total > 20000, JSON.stringify([total, wrong.slice(0, 3)]))
+      for (const j of jobs) await j(); ok(`GPU 搜索：${jobs.length} 种随机条件，和处理器算的逐条相同`, !wrong.length && total > 20000, JSON.stringify([total, wrong.slice(0, 3)]))
     }
   }
   // 真游戏里找到的几个星系：紫色的、步数特别的 1000 号、普通的，可能的外观种子里都要有真正的那一个

@@ -1945,11 +1945,11 @@ static struct : Walk {
     size_t taken = 0, dropped = 0;                           // 面板取走了多少；最早的丢掉了多少
     std::deque<Wreck> found;
     bool resumed = false;                                    // 是不是接着上次的进度找的
-    bool quick = false, over = false;                        // 快速找：先算样子再让游戏核对；over 是已经走完
-    uint64_t zones = 0;                                      // 快速找时算过多少个星区
-    float far = 0;                                           // 快速找时搜到多远
-    bool card = false;                                       // 用显卡找：不按远近，一个银河一个银河地扫
-    int step = 0, steps = 0, galaxies = 1;                   // 显卡找到第几步、一共几步。先逐个银河找紫色星系，再逐个银河找别的颜色
+    bool quick = false, over = false;                        // 快速搜索：先算样子再让游戏核对；over 是已经走完
+    uint64_t zones = 0;                                      // 快速搜索时算过多少个星区
+    float far = 0;                                           // 快速搜索时搜到多远
+    bool card = false;                                       // 用 GPU 搜索：不按远近，一个银河一个银河地扫
+    int step = 0, steps = 0, galaxies = 1;                   // GPU 搜索到第几步、一共几步。先逐个银河找紫色星系，再逐个银河找别的颜色
     uint64_t row = 0;                                        // 这一步算到第几个星区，一个银河的编号共 2 的 32 次方个
     double rate = 0;                                         // 显卡每秒算多少个可能
     bool full = false;                                       // 显卡满速，否则留一半给游戏
@@ -1959,7 +1959,7 @@ static struct : Walk {
 
 static uint64_t seekTime() { return gSeek.on && gWreck.on ? 3000 : 6000; }
 
-// 快速找：几个线程由近到远直接从星系编号算外观，只留样子对的，按先后排好，等游戏线程来取、逐个核对。
+// 快速搜索：几个线程由近到远直接从星系编号算外观，只留样子对的，按先后排好，等游戏线程来取、逐个核对。
 // 紫色星系的步数固定，一步就算出来；普通星系的步数因行星位置而变，算不出是哪一个，就把可能的步数全试一遍，有一个合条件就交给游戏核对，所以不会漏。
 // 线程是固定的几个，开了就一直留着，原因见 serve
 struct Sweep {
@@ -2061,7 +2061,7 @@ struct Sweep {
 };
 static Sweep &gSweep = *new Sweep;   // 故意不释放：游戏退出时线程可能还在用
 
-// 用显卡找：算的活交给单独的程序 build/nmsgpu（见 src/gpu.mm），这里只管开关它、收它挑出来的星系。
+// 用 GPU 搜索：算的活交给单独的程序 build/nmsgpu（见 src/gpu.mm），这里只管开关它、收它挑出来的星系。
 // 不放在游戏进程里算，是为了不占游戏内存池的线程座位（见 serve），显卡程序出错也不会连累游戏。只有游戏线程用，读管道从不等待
 struct Card {
     pid_t pid = 0;
@@ -2165,7 +2165,7 @@ static void wreckFrame() {
     Wants usual = s.star;
     usual.reset(4);
     const bool plain = s.star.none() || usual.any(), purple = s.star.none() || s.star[4];
-    // 让游戏算出这个星系，有坠毁点就记下。expect 是快速找时算出的几种可能的外观种子，都和游戏的对不上就不要
+    // 让游戏算出这个星系，有坠毁点就记下。expect 是快速搜索时算出的几种可能的外观种子，都和游戏的对不上就不要
     auto look = [&](uint64_t system, float light, const std::vector<uint64_t> *expect) {
         char *data = describe(system, s.problem);
         if (data) {
@@ -2205,7 +2205,7 @@ static void wreckFrame() {
                 continue;
             }
             if (got > 0 && l[0] == 'D') s.step = s.steps, s.row = 0, s.over = true;
-            else s.problem = "显卡搜索停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")) + "。可以点“接着找”，或改用快速找", say("%s", s.problem.c_str());
+            else s.problem = "GPU 搜索停了：" + (got > 0 && l[0] == 'E' && l.size() > 2 ? l.substr(2) : std::string("显卡程序自己退出了")) + "。可以点“接着找”，或改用快速搜索", say("%s", s.problem.c_str());
             s.on = false, gCard.stop();
             return;
         }
@@ -2261,7 +2261,7 @@ static std::string wreckState(const Args &a) {
     }
     return out + "]}";
 }
-static bool runCard() {   // 从记着的进度开始用显卡找
+static bool runCard() {   // 从记着的进度开始用 GPU 搜索
     auto &s = gWreck;
     char from[24];
     snprintf(from, sizeof from, "%llX", static_cast<unsigned long long>(s.galaxy << 32 | voxelOf(s.x, s.y, s.z)));
@@ -2282,7 +2282,7 @@ static std::string wreckSet(const Args &a) {
         s.problem.clear();
         if (s.quick ? s.over : s.ended()) return fail(s.card ? "要找的银河系已经全部扫完" : "已经找遍了起点周围 5 万光年");
         s.on = true;
-        if (s.card) { if (gCard.pid) gCard.hold(false); else if (!runCard()) return s.on = false, fail("显卡搜索程序打不开"); }
+        if (s.card) { if (gCard.pid) gCard.hold(false); else if (!runCard()) return s.on = false, fail("GPU 搜索程序打不开"); }
         else if (s.quick) gSweep.go(true);
         return wreckState(a);
     }
@@ -2296,14 +2296,14 @@ static std::string wreckSet(const Args &a) {
             if (c < '0' || c > '4') return fail("恒星颜色不正确");
             star.set(c - '0');
         }
-    std::shared_ptr<const Filter> looks;                      // 带着筛法就是快速找，另带 card 就是用显卡找
+    std::shared_ptr<const Filter> looks;                      // 带着筛法就是快速搜索，另带 card 就是用 GPU 搜索
     auto text = [&](const char *key) { auto i = a.find(key); return i == a.end() ? std::string() : i->second; };
     if (a.count("quick") || a.count("paint")) {
         looks = std::make_shared<const Filter>(text("quick"), text("paint"));
         if (!looks->ok()) return fail("样子的条件读不懂，请刷新面板再试");
     }
     const bool card = a.count("card");
-    if (card && !looks) return fail("用显卡找要先选样子或颜色");
+    if (card && !looks) return fail("用 GPU 搜索要先选样子或颜色");
     const int galaxies = text("card") == "1" ? 1 : 256;       // 1 是只找这个银河系，否则一个接一个找遍
     Wants plain = star;
     plain.reset(4);
@@ -2325,7 +2325,7 @@ static std::string wreckSet(const Args &a) {
     if (card) {
         s.card = true, s.galaxies = galaxies, s.steps = steps, s.full = text("full") == "1", s.look = text("quick"), s.paint = text("paint");
         if (marked) s.resumed = true, s.step = shell, s.row = at, s.zones = seen;
-        if (!runCard()) return s.on = false, fail("显卡搜索程序打不开，请重新编译或改用快速找");
+        if (!runCard()) return s.on = false, fail("GPU 搜索程序打不开，请重新编译或改用快速搜索");
         return wreckState(a);
     }
     if (marked) {                                            // 从上次那个星区重新走起，少量星系会再看一遍，但不会漏
